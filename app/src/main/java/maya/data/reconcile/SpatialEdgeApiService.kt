@@ -48,8 +48,8 @@ class SpatialEdgeApiService(
         endpoint: SpatialEdgeEndpointConfig,
         requestDto: SpatialReconcileRequestDto
     ): SpatialReconcileResponseDto {
-        val base = endpoint.baseUrl.trim().trimEnd('/')
-        val token = endpoint.bearerApiKey.trim()
+        val base = normalizeBaseUrl(endpoint.baseUrl)
+        val token = normalizeBearerToken(endpoint.bearerApiKey)
         if (base.isEmpty() || token.isEmpty()) {
             throw SpatialEdgeHttpException(
                 httpStatus = null,
@@ -66,6 +66,33 @@ class SpatialEdgeApiService(
 
         val rawJson = executeCancellable(httpRequest)
         return parseSpatialReconcileResponseDto(rawJson)
+    }
+
+    private fun normalizeBaseUrl(rawBaseUrl: String): String {
+        val collapsed = rawBaseUrl.trim().replace(WHITESPACE_REGEX, "")
+        if (collapsed.isEmpty()) return ""
+        val withScheme = if (
+            collapsed.startsWith(HTTPS_PREFIX, ignoreCase = true) ||
+            collapsed.startsWith(HTTP_PREFIX, ignoreCase = true)
+        ) {
+            collapsed
+        } else {
+            "$HTTPS_PREFIX$collapsed"
+        }
+        return withScheme
+            .trimEnd('/')
+            .removeSuffix(RECONCILE_PATH)
+            .trimEnd('/')
+    }
+
+    private fun normalizeBearerToken(rawToken: String): String {
+        val trimmed = rawToken.trim()
+        val withoutPrefix = if (trimmed.startsWith(BEARER_PREFIX, ignoreCase = true)) {
+            trimmed.substring(BEARER_PREFIX.length)
+        } else {
+            trimmed
+        }
+        return withoutPrefix.trim().replace(WHITESPACE_REGEX, "")
     }
 
     private suspend fun executeCancellable(request: Request): String =
@@ -108,9 +135,13 @@ class SpatialEdgeApiService(
 
     companion object {
         private const val RECONCILE_PATH = "/v1/spatial/reconcile"
+        private const val HTTPS_PREFIX = "https://"
+        private const val HTTP_PREFIX = "http://"
+        private const val BEARER_PREFIX = "Bearer "
         private const val CONNECT_TIMEOUT_SECONDS = 8L
         private const val READ_TIMEOUT_SECONDS = 25L
         private const val WRITE_TIMEOUT_SECONDS = 10L
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
