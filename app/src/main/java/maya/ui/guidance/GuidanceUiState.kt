@@ -10,6 +10,36 @@ import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
 
 private const val PERCENT_MULTIPLIER = 100
+private const val HASH_PRIME = 31
+internal const val FIX_FRESHNESS_WINDOW_MS = 120_000L
+
+/**
+ * Subsystem identifiers rendered in the 3mm methodology strip of Maya Guide Me.
+ */
+enum class MethodologyTileId {
+    GPS,
+    IMU,
+    OSM,
+    VIS,
+    W3W
+}
+
+/**
+ * Truthful, freshness-aware runtime health state for each [MethodologyTileId].
+ */
+enum class MethodologyHealth {
+    ACTIVE,
+    STANDBY_OR_FALLBACK,
+    INACTIVE
+}
+
+/**
+ * Immutable health state for a single methodology subsystem tile.
+ */
+data class MethodologyTileState(
+    val id: MethodologyTileId,
+    val health: MethodologyHealth
+)
 
 /**
  * Platform-independent grayscale thumbnail backing the 100.dp x 100.dp top-right preview.
@@ -29,14 +59,14 @@ data class GrayscaleThumbnail(
 
     override fun hashCode(): Int {
         var result = widthPx
-        result = 31 * result + heightPx
-        result = 31 * result + argbPixels.contentHashCode()
+        result = HASH_PRIME * result + heightPx
+        result = HASH_PRIME * result + argbPixels.contentHashCode()
         return result
     }
 }
 
 /**
- * Single immutable UI state for [GuidanceScreen] following Unidirectional Data Flow (UDF).
+ * Single immutable UI state for [GuidanceScreen] in Maya Guide Me following Unidirectional Data Flow (UDF).
  */
 data class GuidanceUiState(
     val consentGranted: Boolean = false,
@@ -49,11 +79,13 @@ data class GuidanceUiState(
     val isCameraFrameVisible: Boolean = false,
     val isResolving: Boolean = false,
     val isReconciling: Boolean = false,
+    val isAboutSheetVisible: Boolean = false,
     val capturedThumbnail: GrayscaleThumbnail? = null,
     val resolvedLocation: ResolvedLocation? = null,
     val reconciledFix: ReconciledFix? = null,
     val comparableWaypoints: List<ComparableWaypoint> = emptyList(),
     val locationSource: LocationSource? = null,
+    val lastFixRecordedEpochMs: Long? = null,
     val mapCenterTrigger: Long = 0L,
     val compassHeadingDegrees: Float? = null,
     val compassHeadingLabel: String? = null,
@@ -70,7 +102,7 @@ data class GuidanceUiState(
         get() = hasCameraPermission && hasLocationPermission
 
     /**
-     * Non-emergency UI interaction lock: disables Find Me & settings while resolving or reconciling.
+     * Non-emergency UI interaction lock: disables Find Me, Camera, & Settings while resolving or reconciling.
      */
     val isFindMeEnabled: Boolean
         get() = consentGranted && !isResolving && !isReconciling
@@ -97,7 +129,7 @@ data class GuidanceUiState(
      */
     val reconciliationStatusText: String?
         get() = when {
-            isReconciling -> "Reconciling spatial fix…"
+            isReconciling || isResolving -> "Reconciling spatial fix…"
             locationSource == LocationSource.HOSTED_RECONCILED -> {
                 val pct = ((reconciledFix?.confidenceScore ?: 0f) * PERCENT_MULTIPLIER).toInt()
                 "Hosted reconciled ($pct% · ${comparableWaypoints.size} waypoints)"
@@ -106,46 +138,106 @@ data class GuidanceUiState(
                 "Local GPS fallback — live GPS & compass active"
             else -> null
         }
+
+    /**
+     * Convenience property evaluating subsystem tiles against the current wall-clock time.
+     */
+    val methodologyTiles: List<MethodologyTileState>
+        get() = methodologyTilesAt(System.currentTimeMillis())
+
+    /**
+     * Evaluates truthful, freshness-aware subsystem health states at [nowEpochMs] using a
+     * 2-minute ([FIX_FRESHNESS_WINDOW_MS]) freshness window.
+     */
+    fun methodologyTilesAt(
+        nowEpochMs: Long = lastFixRecordedEpochMs ?: 0L
+    ): List<MethodologyTileState> {
+        val fixTs = lastFixRecordedEpochMs
+        val hasFreshFix = resolvedLocation != null &&
+            fixTs != null &&
+            (nowEpochMs - fixTs) in 0L..FIX_FRESHNESS_WINDOW_MS
+        val isHostedFresh = locationSource == LocationSource.HOSTED_RECONCILED && hasFreshFix
+        return listOf(
+            MethodologyTileState(MethodologyTileId.GPS, computeGpsHealth(hasFreshFix)),
+            MethodologyTileState(MethodologyTileId.IMU, computeImuHealth()),
+            MethodologyTileState(MethodologyTileId.OSM, computeOsmHealth(isHostedFresh)),
+            MethodologyTileState(MethodologyTileId.VIS, computeVisHealth(isHostedFresh)),
+            MethodologyTileState(MethodologyTileId.W3W, computeW3wHealth(hasFreshFix))
+        )
+    }
+
+    private fun computeGpsHealth(hasFreshFix: Boolean): MethodologyHealth = when {
+        consentGranted && hasLocationPermission && hasFreshFix -> MethodologyHealth.ACTIVE
+        consentGranted && hasLocationPermission -> MethodologyHealth.STANDBY_OR_FALLBACK
+        else -> MethodologyHealth.INACTIVE
+    }
+
+    private fun computeImuHealth(): MethodologyHealth = when {
+        consentGranted && !isCompassUnavailable && compassHeadingDegrees != null ->
+            MethodologyHealth.ACTIVE
+        consentGranted && !isCompassUnavailable -> MethodologyHealth.STANDBY_OR_FALLBACK
+        else -> MethodologyHealth.INACTIVE
+    }
+
+    private fun computeOsmHealth(isHostedFresh: Boolean): MethodologyHealth = when {
+        consentGranted && !isOffline && isHostedFresh -> MethodologyHealth.ACTIVE
+        consentGranted -> MethodologyHealth.STANDBY_OR_FALLBACK
+        else -> MethodologyHealth.INACTIVE
+    }
+
+    private fun computeVisHealth(isHostedFresh: Boolean): MethodologyHealth = when {
+        consentGranted && isHostedFresh && reconciledFix?.visualFrameSubmitted == true ->
+            MethodologyHealth.ACTIVE
+        consentGranted && hasCameraPermission -> MethodologyHealth.STANDBY_OR_FALLBACK
+        else -> MethodologyHealth.INACTIVE
+    }
+
+    private fun computeW3wHealth(hasFreshFix: Boolean): MethodologyHealth {
+        val hasResolvedWords = hasWhat3wordsByok && !resolvedLocation?.what3words.isNullOrBlank()
+        return when {
+            consentGranted && hasResolvedWords && hasFreshFix -> MethodologyHealth.ACTIVE
+            consentGranted && hasWhat3wordsByok -> MethodologyHealth.STANDBY_OR_FALLBACK
+            else -> MethodologyHealth.INACTIVE
+        }
+    }
 }
 
 /**
  * Pure state reducer applying a verified [location] and incrementing [GuidanceUiState.mapCenterTrigger]
  * so the OSMDroid map centers and zooms to street level (`~17`) immediately.
- *
- * Verified by:
- * - GuidanceViewModelTest.`Find Me immediately centers map on GPS fix before taking picture`
- * - GuidanceViewModelTest.`taking picture shows thumbnail then updates map`
  */
 internal fun GuidanceUiState.withLocationCentered(
-    location: ResolvedLocation
+    location: ResolvedLocation,
+    recordedAtEpochMs: Long = System.currentTimeMillis()
 ): GuidanceUiState = copy(
     resolvedLocation = location,
+    lastFixRecordedEpochMs = recordedAtEpochMs,
     mapCenterTrigger = mapCenterTrigger + 1L
 )
 
 /**
  * Pure state reducer applying a hosted or fallback [ReconciledFix] from `maya-spatial-edge`,
- * centering the OSMDroid map and exposing [ComparableWaypoint] markers.
- *
- * Verified by:
- * - GuidanceViewModelTest.`hosted no-photo Find Me reconciles pin and comparable waypoints`
- * - GuidanceViewModelTest.`hosted reconciliation offline fallback keeps RAW_GPS_FALLBACK without error dialog`
+ * centering the OSMDroid map, recording fix timestamp, and exposing [ComparableWaypoint] markers.
  */
 internal fun GuidanceUiState.withReconciledFix(
-    fix: ReconciledFix
+    fix: ReconciledFix,
+    recordedAtEpochMs: Long = System.currentTimeMillis()
 ): GuidanceUiState {
+    val mappedSource = when {
+        fix.locationSource == LocationSource.HOSTED_RECONCILED && fix.visualFrameSubmitted ->
+            ResolutionSource.VISUAL_AND_TELEMETRY_FUSION
+        fix.locationSource == LocationSource.HOSTED_RECONCILED ->
+            ResolutionSource.TELEMETRY_REFINED
+        else -> ResolutionSource.GPS_ANCHORED
+    }
     val updatedLocation = ResolvedLocation(
         latitude = fix.latitude,
         longitude = fix.longitude,
         confidenceMeters = fix.accuracyMeters.toDouble(),
         latLonDisplay = TelemetryValidators.formatLatLon(fix.latitude, fix.longitude),
         streetAddress = resolvedLocation?.streetAddress,
-        what3words = resolvedLocation?.what3words,
-        resolutionSource = if (fix.locationSource == LocationSource.HOSTED_RECONCILED) {
-            ResolutionSource.VISUAL_AND_TELEMETRY_FUSION
-        } else {
-            ResolutionSource.GPS_ANCHORED
-        }
+        what3words = fix.what3words,
+        resolutionSource = mappedSource
     )
     return copy(
         isResolving = false,
@@ -155,6 +247,7 @@ internal fun GuidanceUiState.withReconciledFix(
         reconciledFix = fix,
         comparableWaypoints = fix.comparableWaypoints,
         locationSource = fix.locationSource,
+        lastFixRecordedEpochMs = recordedAtEpochMs,
         mapCenterTrigger = mapCenterTrigger + 1L,
         errorDialogMessage = null,
         quotaDialogUrl = null,

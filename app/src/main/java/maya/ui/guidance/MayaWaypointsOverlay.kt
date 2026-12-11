@@ -11,16 +11,19 @@ import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Overlay
 
 /**
- * Custom OSMDroid [Overlay] plotting the 0–5 [ComparableWaypoint] landmarks returned by
- * `maya-spatial-edge` in Maya secondary pink (`#F48FB1`) with high-contrast dark label pills.
+ * Custom OSMDroid [Overlay] plotting deduplicated [ComparableWaypoint] landmarks returned by
+ * `maya-spatial-edge` in Maya Guide Me secondary pink (`#F48FB1`) with HUD-aware 2D collision-culled
+ * dark label pills.
  */
 class MayaWaypointsOverlay(
     private val density: Float
 ) : Overlay() {
 
     var waypoints: List<ComparableWaypoint> = emptyList()
+    var primaryLocation: GeoPoint? = null
 
     private val screenPoint = Point()
+    private val primaryPoint = Point()
     private val labelRect = RectF()
 
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -44,8 +47,9 @@ class MayaWaypointsOverlay(
     }
 
     /**
-     * Projects each [ComparableWaypoint] onto the OSMDroid [Canvas] with a secondary-pink pin
-     * and compact landmark caption.
+     * Two-pass render:
+     * 1. Draws dark halo + `#F48FB1` inner circle for every deduplicated waypoint.
+     * 2. Delegates 4-slot HUD-safe pill placement to [WaypointLabelPlacer] and draws non-colliding pills.
      *
      * Hardware/UI-verified on Pixel 8 Pro.
      */
@@ -57,32 +61,79 @@ class MayaWaypointsOverlay(
         val padH = PILL_PAD_H_DP * density
         val padV = PILL_PAD_V_DP * density
         val offsetY = LABEL_OFFSET_Y_DP * density
+        val offsetX = LABEL_OFFSET_X_DP * density
+        val pillHeight = textPaint.textSize + padV * DOUBLE_MULTIPLIER
 
-        for (waypoint in waypoints) {
+        val orderedWaypoints = waypoints.sortedBy { it.distanceMeters }
+        val captions = ArrayList<String>(orderedWaypoints.size)
+        val anchors = ArrayList<WaypointLabelAnchor>(orderedWaypoints.size)
+
+        for (waypoint in orderedWaypoints) {
             mapView.projection.toPixels(
                 GeoPoint(waypoint.latitude, waypoint.longitude),
                 screenPoint
             )
             val cx = screenPoint.x.toFloat()
             val cy = screenPoint.y.toFloat()
-
             canvas.drawCircle(cx, cy, outerRadius, haloPaint)
             canvas.drawCircle(cx, cy, innerRadius, dotPaint)
 
             val caption = formatCaption(waypoint)
-            val textWidth = textPaint.measureText(caption)
-            val textBottom = cy - offsetY
-            val textTop = textBottom - textPaint.textSize
-            labelRect.set(
-                cx - textWidth / HALF_DIVISOR - padH,
-                textTop - padV,
-                cx + textWidth / HALF_DIVISOR + padH,
-                textBottom + padV
+            val pillWidth = textPaint.measureText(caption) + padH * DOUBLE_MULTIPLIER
+            captions += caption
+            anchors += WaypointLabelAnchor(
+                dotX = cx,
+                dotY = cy,
+                pillWidthPx = pillWidth,
+                pillHeightPx = pillHeight,
+                dotOffsetY = offsetY,
+                dotOffsetX = offsetX
             )
-            canvas.drawRoundRect(labelRect, pillCorner, pillCorner, pillPaint)
-            canvas.drawText(caption, cx - textWidth / HALF_DIVISOR, textBottom, textPaint)
+        }
+
+        val placements = WaypointLabelPlacer.placeLabels(
+            viewport = buildSafeViewport(mapView),
+            anchors = anchors,
+            clearancePx = PILL_CLEARANCE_DP * density,
+            primaryMarker = buildPrimaryExclusion(mapView)
+        )
+        placements.forEachIndexed { index, box ->
+            if (box != null) {
+                labelRect.set(box.left, box.top, box.right, box.bottom)
+                canvas.drawRoundRect(labelRect, pillCorner, pillCorner, pillPaint)
+                canvas.drawText(captions[index], box.left + padH, box.bottom - padV, textPaint)
+            }
         }
     }
+
+    private fun buildSafeViewport(mapView: MapView): LabelViewportBounds {
+        val sideMargin = VIEWPORT_SIDE_MARGIN_DP * density
+        val topHud = TOP_HUD_SAFE_MARGIN_DP * density
+        val bottomHud = BOTTOM_HUD_SAFE_MARGIN_DP * density
+        val minBand = MIN_VIEWPORT_BAND_DP * density
+        val width = mapView.width.toFloat()
+        val height = mapView.height.toFloat()
+        val hasVerticalRoom = height > (topHud + bottomHud + minBand)
+        val minY = if (hasVerticalRoom) topHud else sideMargin
+        val maxY = if (hasVerticalRoom) height - bottomHud else height - sideMargin
+        return LabelViewportBounds(
+            minX = sideMargin,
+            minY = minY,
+            maxX = (width - sideMargin).coerceAtLeast(sideMargin),
+            maxY = maxY.coerceAtLeast(minY)
+        )
+    }
+
+    private fun buildPrimaryExclusion(mapView: MapView): PrimaryMarkerExclusion? =
+        primaryLocation?.let { primary ->
+            mapView.projection.toPixels(primary, primaryPoint)
+            PrimaryMarkerExclusion(
+                centerX = primaryPoint.x.toFloat(),
+                centerY = primaryPoint.y.toFloat(),
+                halfSizePx = PRIMARY_EXCLUSION_HALF_DP * density,
+                aboveOffsetPx = PRIMARY_ABOVE_OFFSET_DP * density
+            )
+        }
 
     private fun formatCaption(waypoint: ComparableWaypoint): String {
         val trimmed = if (waypoint.name.length > MAX_LABEL_CHARS) {
@@ -100,8 +151,16 @@ class MayaWaypointsOverlay(
         const val PILL_CORNER_DP = 6f
         const val PILL_PAD_H_DP = 6f
         const val PILL_PAD_V_DP = 3f
-        const val LABEL_OFFSET_Y_DP = 12f
-        const val HALF_DIVISOR = 2f
+        const val PILL_CLEARANCE_DP = 4f
+        const val LABEL_OFFSET_Y_DP = 13f
+        const val LABEL_OFFSET_X_DP = 12f
+        const val PRIMARY_EXCLUSION_HALF_DP = 20f
+        const val PRIMARY_ABOVE_OFFSET_DP = 24f
+        const val VIEWPORT_SIDE_MARGIN_DP = 4f
+        const val TOP_HUD_SAFE_MARGIN_DP = 132f
+        const val BOTTOM_HUD_SAFE_MARGIN_DP = 136f
+        const val MIN_VIEWPORT_BAND_DP = 48f
+        const val DOUBLE_MULTIPLIER = 2f
         const val MAX_LABEL_CHARS = 20
     }
 }

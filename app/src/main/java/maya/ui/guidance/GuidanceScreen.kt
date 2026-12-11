@@ -2,9 +2,6 @@ package maya.ui.guidance
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -39,7 +37,9 @@ import androidx.compose.ui.unit.dp
 import com.mayaguideme.service.camera.CameraCaptureService
 
 private val THUMBNAIL_SIZE = 100.dp
-private const val LOCK_SCRIM_ALPHA = 0.45f
+private val TOP_ACTION_BUTTON_SIZE = 48.dp
+private val INLINE_SPINNER_SIZE = 14.dp
+private val INLINE_SPINNER_STROKE = 2.dp
 private const val TOP_WAYPOINT_SUMMARY_LIMIT = 3
 
 /**
@@ -53,16 +53,18 @@ data class GuidanceScreenCallbacks(
     val onCameraBindError: () -> Unit,
     val onDismissError: () -> Unit,
     val onDismissQuota: () -> Unit,
-    val onOpenByokSettings: () -> Unit
+    val onOpenByokSettings: () -> Unit,
+    val onOpenAboutSheet: () -> Unit = {},
+    val onDismissAboutSheet: () -> Unit = {}
 )
 
 /**
- * Stateless Drop 1 spatial guidance screen rendering strictly from [GuidanceUiState].
+ * Stateless spatial guidance screen for Maya Guide Me rendering strictly from [GuidanceUiState].
  *
- * Hosts the neutral OSMDroid `6.1.20` map with Canvas `'X'` marker (`#E91E63`) and comparable
- * waypoint pins (`#F48FB1`), live CameraX capture frame, `100.dp x 100.dp` high-resolution
- * grayscale thumbnail, Maya-branded loading lock, compass heading chip, and hidden-when-empty
- * location readouts.
+ * Hosts the neutral OSMDroid `6.1.20` map with Canvas `'X'` marker (`#E91E63`) and deduplicated
+ * waypoint pins (`#F48FB1`), `3mm` methodology status strip, inline reconciliation spinner,
+ * live CameraX capture frame, `100.dp x 100.dp` grayscale thumbnail, compass heading pill,
+ * permanently mounted bottom CTAs, and pure-black About modal sheet.
  *
  * Hardware/UI-verified on Pixel 8 Pro.
  */
@@ -81,6 +83,7 @@ fun GuidanceScreen(
 
         GuidanceTopOverlay(
             uiState = uiState,
+            onOpenAboutSheet = callbacks.onOpenAboutSheet,
             onOpenByokSettings = callbacks.onOpenByokSettings,
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -109,8 +112,8 @@ fun GuidanceScreen(
             )
         }
 
-        if (uiState.isResolving) {
-            GuidanceResolvingLockOverlay()
+        if (uiState.isAboutSheetVisible) {
+            MayaAboutBottomSheet(onDismiss = callbacks.onDismissAboutSheet)
         }
 
         uiState.errorDialogMessage?.let { message ->
@@ -132,14 +135,16 @@ fun GuidanceScreen(
 }
 
 /**
- * Top overlay hosting hidden-when-empty location readouts, spatial reconciliation status,
- * offline indicator, Settings action, and the `100.dp x 100.dp` grayscale capture thumbnail.
+ * Top overlay hosting the `3mm` methodology strip, hidden-when-empty location readouts,
+ * inline spatial reconciliation status spinner, offline indicator, Help (`?`) + Settings actions,
+ * and the `100.dp x 100.dp` grayscale capture thumbnail.
  *
  * Hardware/UI-verified on Pixel 8 Pro.
  */
 @Composable
 private fun GuidanceTopOverlay(
     uiState: GuidanceUiState,
+    onOpenAboutSheet: () -> Unit,
     onOpenByokSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -149,6 +154,7 @@ private fun GuidanceTopOverlay(
             .takeIf { it.isNotEmpty() }
             ?.joinToString(" · ") { "${it.name} (${it.distanceMeters.toInt()}m)" }
     }
+    val isLoadingFix = uiState.isReconciling || uiState.isResolving
 
     Row(
         modifier = modifier,
@@ -161,6 +167,8 @@ private fun GuidanceTopOverlay(
                 .padding(end = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            MethodologyStatusStrip(tiles = uiState.methodologyTiles)
+
             if (uiState.visibleStreetAddress != null || uiState.secondaryLocationReadout != null) {
                 LocationReadoutCard(
                     streetAddress = uiState.visibleStreetAddress,
@@ -171,7 +179,8 @@ private fun GuidanceTopOverlay(
             uiState.reconciliationStatusText?.let { statusText ->
                 StatusBadgeCard(
                     text = statusText,
-                    isError = false
+                    isError = false,
+                    showSpinner = isLoadingFix
                 )
             }
             if (uiState.isOffline) {
@@ -182,22 +191,52 @@ private fun GuidanceTopOverlay(
             }
         }
 
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        GuidanceTopRightActions(
+            isFindMeEnabled = uiState.isFindMeEnabled,
+            capturedThumbnail = uiState.capturedThumbnail,
+            onOpenAboutSheet = onOpenAboutSheet,
+            onOpenByokSettings = onOpenByokSettings
+        )
+    }
+}
+
+@Composable
+private fun GuidanceTopRightActions(
+    isFindMeEnabled: Boolean,
+    capturedThumbnail: GrayscaleThumbnail?,
+    onOpenAboutSheet: () -> Unit,
+    onOpenByokSettings: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             FilledTonalIconButton(
+                onClick = onOpenAboutSheet,
+                modifier = Modifier.size(TOP_ACTION_BUTTON_SIZE)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                    contentDescription = "About Maya Guide Me"
+                )
+            }
+            FilledTonalIconButton(
                 onClick = onOpenByokSettings,
-                enabled = uiState.isFindMeEnabled
+                enabled = isFindMeEnabled,
+                modifier = Modifier.size(TOP_ACTION_BUTTON_SIZE)
             ) {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "API Key Settings"
                 )
             }
-            uiState.capturedThumbnail?.let { thumbnail ->
-                CapturedGrayscaleThumbnailCard(thumbnail = thumbnail)
-            }
+        }
+        capturedThumbnail?.let { thumbnail ->
+            CapturedGrayscaleThumbnailCard(thumbnail = thumbnail)
         }
     }
 }
@@ -279,8 +318,8 @@ private fun CapturedGrayscaleThumbnailCard(
 }
 
 /**
- * Bottom overlay hosting compass heading chip, permission-denied feedback, `'Find Me'` (no-photo)
- * CTA, and `'Camera'` (with-photo) CTA.
+ * Bottom overlay hosting compass heading chip, permission-denied feedback, and permanently mounted
+ * `'Find Me'` (no-photo) + `'Camera'` (with-photo) CTAs so vertical layout never jumps during loading.
  *
  * Hardware/UI-verified on Pixel 8 Pro.
  */
@@ -370,14 +409,16 @@ private fun CompassHeadingPill(label: String) {
 }
 
 /**
- * Compact status/error badge card displayed over the map.
+ * Compact status/error badge card displayed over the map, optionally rendering an inline
+ * `14.dp` [CircularProgressIndicator] during background reconciliation without blocking map touch.
  *
  * Hardware/UI-verified on Pixel 8 Pro.
  */
 @Composable
 private fun StatusBadgeCard(
     text: String,
-    isError: Boolean
+    isError: Boolean,
+    showSpinner: Boolean = false
 ) {
     Card(
         colors = CardDefaults.cardColors(
@@ -389,41 +430,27 @@ private fun StatusBadgeCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (isError) {
-                MaterialTheme.colorScheme.onError
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
-    }
-}
-
-/**
- * Full-screen non-emergency interaction lock overlay with Maya brand-colored loading spinner.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
- */
-@Composable
-private fun GuidanceResolvingLockOverlay() {
-    val interactionSource = remember { MutableInteractionSource() }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background.copy(alpha = LOCK_SCRIM_ALPHA))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {}
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        CircularProgressIndicator(
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.secondary
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showSpinner) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(INLINE_SPINNER_SIZE),
+                    strokeWidth = INLINE_SPINNER_STROKE,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isError) {
+                    MaterialTheme.colorScheme.onError
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
     }
 }

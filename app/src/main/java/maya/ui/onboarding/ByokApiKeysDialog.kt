@@ -132,7 +132,8 @@ private fun ByokApiKeysFormContent(
             value = values.what3wordsApiKey.orEmpty(),
             onValueChange = { onChange(values.copy(what3wordsApiKey = it)) },
             label = "what3words API Key (Optional)",
-            supportingText = "Enables ///word.word.word display when configured",
+            supportingText = "Sends resolved coordinates to api.what3words.com " +
+                "to display ///word.word.word when configured",
             imeAction = ImeAction.Done
         )
     }

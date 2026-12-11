@@ -83,19 +83,6 @@ class GuidanceViewModel(
     private var captureJob: Job? = null
 
     init {
-        observePreferences()
-    }
-
-    /**
-     * Observes persisted consent and BYOK flags immediately on launch.
-     * Starts compass collection strictly after `consentGranted == true` and cancels all
-     * in-flight work if consent is ever revoked.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`consented launch checks BYOK and auto-opens camera`
-     * - GuidanceViewModelTest.`hard consent gate blocks capture and compass sensors`
-     */
-    private fun observePreferences() {
         scope.launch {
             combine(
                 preferencesStore.consentGrantedFlow,
@@ -116,7 +103,15 @@ class GuidanceViewModel(
                     )
                 }
                 if (consentGranted) {
-                    startCompassObservationIfNeeded()
+                    if (compassJob == null) {
+                        compassJob = scope.launch {
+                            collectCompassHeadings(
+                                compassSensorProvider = compassSensorProvider,
+                                onHeadingAccepted = { latestCompassHeading = it },
+                                stateFlow = _uiState
+                            )
+                        }
+                    }
                 } else {
                     compassJob?.cancel()
                     compassJob = null
@@ -133,10 +128,6 @@ class GuidanceViewModel(
      * Updates runtime permission state from the host Activity.
      * Auto-opens the live camera capture frame once on consented launch when permissions are granted,
      * or surfaces `'you havent granted permission'` while keeping `'Find Me'` available.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`consented launch checks BYOK and auto-opens camera`
-     * - GuidanceViewModelTest.`consented launch without permissions keeps camera closed and shows denied message`
      */
     fun onPermissionsUpdated(
         hasCameraPermission: Boolean,
@@ -145,10 +136,9 @@ class GuidanceViewModel(
     ) {
         val allGranted = hasCameraPermission && hasLocationPermission
         val current = _uiState.value
-        val shouldAutoOpen = current.consentGranted &&
-            allGranted &&
-            !hasAutoOpenedCameraOnLaunch &&
-            !current.isResolving
+        val isBusy = current.isResolving || current.isReconciling
+        val canAutoOpen = current.consentGranted && allGranted && !hasAutoOpenedCameraOnLaunch
+        val shouldAutoOpen = canAutoOpen && !isBusy
 
         if (shouldAutoOpen) {
             hasAutoOpenedCameraOnLaunch = true
@@ -175,12 +165,6 @@ class GuidanceViewModel(
      * When [GuidanceInteractors.reconcileLocationUseCase] is wired, executes first-class no-photo
      * spatial reconciliation (`imageBase64 = null`) directly on the map while keeping the HUD and
      * live compass active; otherwise executes legacy GPS centering + camera frame reopen.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`hosted no-photo Find Me reconciles pin and comparable waypoints`
-     * - GuidanceViewModelTest.`hosted reconciliation offline fallback keeps RAW_GPS_FALLBACK without error dialog`
-     * - GuidanceViewModelTest.`Find Me immediately centers map on GPS fix before taking picture`
-     * - GuidanceViewModelTest.`Find Me re-opens camera frame after dismissal when permissions are granted`
      */
     fun onFindMeClick() {
         val state = _uiState.value
@@ -218,7 +202,7 @@ class GuidanceViewModel(
         gpsAnchorJob = scope.launch {
             executeFindMeFlow(
                 interactors = interactors,
-                consentGranted = _uiState.value.consentGranted,
+                what3wordsKey = cachedWhat3wordsKey,
                 orientationProvider = { latestCompassHeading },
                 isOnlineProvider = networkConnectivityProvider::isOnline,
                 stateFlow = _uiState
@@ -228,14 +212,11 @@ class GuidanceViewModel(
 
     /**
      * Opens the live CameraX capture overlay on user request when both Camera and Location
-     * permissions are granted.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`hosted with-photo Take Picture reconciles multimodal fix and unlocks UI`
+     * permissions are granted and no reconciliation or capture is currently in flight.
      */
     fun openCameraFrame() {
         val state = _uiState.value
-        if (!state.consentGranted || state.isResolving) return
+        if (!state.consentGranted || state.isResolving || state.isReconciling) return
         if (!state.hasRequiredPermissions) {
             _uiState.update {
                 it.copy(
@@ -256,20 +237,28 @@ class GuidanceViewModel(
 
     /**
      * Closes the live camera capture frame without triggering a capture.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`Find Me re-opens camera frame after dismissal when permissions are granted`
      */
     fun dismissCameraFrame() {
         _uiState.update { it.copy(isCameraFrameVisible = false) }
     }
 
     /**
+     * Opens the Maya Guide Me methodology & credits modal bottom sheet.
+     */
+    fun openAboutSheet() {
+        _uiState.update { it.copy(isAboutSheetVisible = true) }
+    }
+
+    /**
+     * Dismisses the Maya Guide Me methodology & credits modal bottom sheet.
+     */
+    fun dismissAboutSheet() {
+        _uiState.update { it.copy(isAboutSheetVisible = false) }
+    }
+
+    /**
      * Handles CameraX preview/capture bind failure by closing the camera frame, logging the
      * sanitized failure, and displaying a specific camera-unavailable diagnostic message.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`camera bind malfunction closes camera frame and shows capture error dialog`
      */
     fun onCameraBindFailed() {
         val error = GuidanceError.CameraUnavailable("Camera preview could not be bound")
@@ -286,18 +275,14 @@ class GuidanceViewModel(
     }
 
     /**
-     * Handles `'camera take picture'` CTA: closes the live camera frame, captures and preprocesses
-     * the 768px high-pass grayscale image, shows the 100.dp thumbnail + Maya loading spinner,
+     * Handles `'Take Picture'` CTA: captures and preprocesses the 768px high-pass grayscale image
+     * before unbinding the CameraX overlay, shows the 100.dp thumbnail + inline status spinner,
      * and dispatches either hosted multimodal `maya-spatial-edge` reconciliation or legacy BYOK resolution.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`hosted with-photo Take Picture reconciles multimodal fix and unlocks UI`
-     * - GuidanceViewModelTest.`taking picture shows thumbnail then updates map`
-     * - GuidanceViewModelTest.`capture failure preserves prior fix shows error dialog and OK cleans up thumbnail`
      */
     fun onTakePicture() {
         val state = _uiState.value
-        if (!state.consentGranted || state.isResolving || !state.hasRequiredPermissions) return
+        val isBusy = state.isResolving || state.isReconciling
+        if (!state.consentGranted || isBusy || !state.hasRequiredPermissions) return
 
         gpsAnchorJob?.cancel()
         _uiState.update {
@@ -346,9 +331,6 @@ class GuidanceViewModel(
 
     /**
      * Dismisses the capture/resolution error dialog and clears any leftover top-right thumbnail.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`capture failure preserves prior fix shows error dialog and OK cleans up thumbnail`
      */
     fun dismissErrorDialog() {
         _uiState.update {
@@ -361,9 +343,6 @@ class GuidanceViewModel(
 
     /**
      * Dismisses the HTTP 429 quota dialog and clears any leftover top-right thumbnail.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`HTTP 429 EdgeQuotaExceeded clears thumbnail unlocks UI and opens quota dialog`
      */
     fun dismissQuotaDialog() {
         _uiState.update {
@@ -375,60 +354,56 @@ class GuidanceViewModel(
         }
     }
 
-    /**
-     * Starts observing hardware compass headings once consent is granted, gracefully reporting
-     * unavailable sensor hardware without failing guidance.
-     *
-     * Verified by:
-     * - GuidanceViewModelTest.`compass updates and missing compass sensor hardware are handled cleanly`
-     */
-    private fun startCompassObservationIfNeeded() {
-        if (compassJob != null) return
-        compassJob = scope.launch {
-            compassSensorProvider.observeHeading().collect { result ->
-                when (result) {
-                    is GuidanceResult.Success -> {
-                        latestCompassHeading = result.value
-                        _uiState.update {
-                            it.copy(
-                                compassHeadingDegrees = result.value.azimuthDegrees,
-                                compassHeadingLabel = TelemetryValidators.formatCompassHeading(
-                                    result.value.azimuthDegrees
-                                ),
-                                isCompassUnavailable = false
-                            )
-                        }
-                    }
-                    is GuidanceResult.Failure -> _uiState.update {
-                        it.copy(
-                            compassHeadingDegrees = null,
-                            compassHeadingLabel = null,
-                            isCompassUnavailable = true
-                        )
-                    }
-                }
-            }
-        }
-    }
-
     companion object {
         const val PERMISSION_DENIED_MESSAGE = "you havent granted permission"
     }
 }
 
+private suspend fun collectCompassHeadings(
+    compassSensorProvider: CompassSensorProvider,
+    onHeadingAccepted: (CompassHeading) -> Unit,
+    stateFlow: MutableStateFlow<GuidanceUiState>
+) {
+    compassSensorProvider.observeHeading().collect { result ->
+        when (result) {
+            is GuidanceResult.Success -> {
+                onHeadingAccepted(result.value)
+                stateFlow.update {
+                    it.copy(
+                        compassHeadingDegrees = result.value.azimuthDegrees,
+                        compassHeadingLabel = TelemetryValidators.formatCompassHeading(
+                            result.value.azimuthDegrees
+                        ),
+                        isCompassUnavailable = false
+                    )
+                }
+            }
+            is GuidanceResult.Failure -> stateFlow.update {
+                it.copy(
+                    compassHeadingDegrees = null,
+                    compassHeadingLabel = null,
+                    isCompassUnavailable = true
+                )
+            }
+        }
+    }
+}
+
 private suspend fun executeFindMeFlow(
     interactors: GuidanceInteractors,
-    consentGranted: Boolean,
+    what3wordsKey: String?,
     orientationProvider: () -> CompassHeading,
     isOnlineProvider: () -> Boolean,
     stateFlow: MutableStateFlow<GuidanceUiState>
 ) {
+    val consentGranted = stateFlow.value.consentGranted
     val reconcileUseCase = interactors.reconcileLocationUseCase
     if (reconcileUseCase != null) {
         val result = reconcileUseCase.execute(
             ReconcileInput(
                 consentGranted = consentGranted,
                 imageBase64 = null,
+                what3wordsApiKey = what3wordsKey,
                 orientation = orientationProvider(),
                 latestMotionProvider = {
                     MotionSample(
@@ -474,6 +449,7 @@ private suspend fun executeCapturedPhotoFlow(
             ReconcileInput(
                 consentGranted = stateFlow.value.consentGranted,
                 imageBase64 = encoded.base64Data,
+                what3wordsApiKey = keys.second,
                 orientation = orientationProvider(),
                 latestMotionProvider = {
                     MotionSample(

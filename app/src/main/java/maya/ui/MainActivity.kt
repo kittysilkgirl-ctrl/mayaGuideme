@@ -47,12 +47,14 @@ import maya.data.location.AndroidCellularTelemetryProvider
 import maya.data.location.AndroidCompassSensorProvider
 import maya.data.location.AndroidNetworkConnectivityProvider
 import maya.data.location.FusedLocationProvider
+import maya.data.location.HttpWhat3WordsResolver
 import maya.data.logging.LogcatGuidanceDiagnosticsLogger
 import maya.data.reconcile.SpatialEdgeApiService
 import maya.data.reconcile.SpatialEdgeEndpointConfig
 import maya.data.reconcile.SpatialReconciliationRepositoryImpl
 import maya.domain.cache.ColdStartCacheSweeper
 import maya.domain.usecase.ReconcileLocationUseCase
+import maya.domain.usecase.ReconcileRuntimeOptions
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
 import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
@@ -135,10 +137,14 @@ class MainActivity : ComponentActivity() {
             },
             ioDispatcher = Dispatchers.IO
         )
+        val what3WordsResolver = HttpWhat3WordsResolver(diagnosticsLogger = diagnosticsLogger)
         val resolveUseCase = ResolveGuidanceLocationUseCase(
             locationProvider = locationProvider,
             cellularProvider = cellularProvider,
-            edgeClient = HttpSpatialEdgeClient(diagnosticsLogger = diagnosticsLogger),
+            edgeClient = HttpSpatialEdgeClient(
+                diagnosticsLogger = diagnosticsLogger,
+                what3WordsResolver = what3WordsResolver
+            ),
             diagnosticsLogger = diagnosticsLogger
         )
         val reconcileUseCase = ReconcileLocationUseCase(
@@ -146,7 +152,10 @@ class MainActivity : ComponentActivity() {
             locationProvider = locationProvider,
             cellularProvider = cellularProvider,
             networkProvider = networkProvider,
-            diagnosticsLogger = diagnosticsLogger
+            options = ReconcileRuntimeOptions(
+                what3WordsResolver = what3WordsResolver,
+                diagnosticsLogger = diagnosticsLogger
+            )
         )
         return GuidanceViewModel(
             preferencesStore = preferencesStore,
@@ -345,7 +354,9 @@ private fun ConsentedGuidanceHost(
             onCameraBindError = guidanceViewModel::onCameraBindFailed,
             onDismissError = guidanceViewModel::dismissErrorDialog,
             onDismissQuota = guidanceViewModel::dismissQuotaDialog,
-            onOpenByokSettings = onOpenByokSettings
+            onOpenByokSettings = onOpenByokSettings,
+            onOpenAboutSheet = guidanceViewModel::openAboutSheet,
+            onDismissAboutSheet = guidanceViewModel::dismissAboutSheet
         )
     }
 

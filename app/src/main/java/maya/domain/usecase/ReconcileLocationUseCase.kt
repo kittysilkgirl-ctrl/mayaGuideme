@@ -9,6 +9,8 @@ import kotlinx.coroutines.coroutineScope
 import maya.domain.location.CellularTelemetryProvider
 import maya.domain.location.LocationProvider
 import maya.domain.location.NetworkConnectivityProvider
+import maya.domain.location.NoOpWhat3WordsResolver
+import maya.domain.location.What3WordsResolver
 import maya.domain.logging.GuidanceDiagnosticsLogger
 import maya.domain.logging.NoOpGuidanceDiagnosticsLogger
 import maya.domain.model.CompassAccuracy
@@ -19,23 +21,35 @@ import maya.domain.model.GuidanceResult
 import maya.domain.model.ResolutionSource
 import maya.domain.model.ResolvedLocation
 import maya.domain.model.TelemetryValidators
+import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.NavigationTargetPoint
 import maya.domain.reconcile.ReconciledFix
 import maya.domain.reconcile.SpatialReconciliationRepository
 import maya.domain.reconcile.SpatialSnapshot
+import maya.domain.reconcile.WaypointDeduplicator
 
 /**
  * Input bundle for [ReconcileLocationUseCase.execute] keeping parameter count compact and explicit.
+ *
+ * Overrides [toString] so [what3wordsApiKey] and raw [imageBase64] bytes are never leaked into logs.
  */
 data class ReconcileInput(
     val consentGranted: Boolean,
     val imageBase64: String? = null,
+    val what3wordsApiKey: String? = null,
     val orientation: CompassHeading = CompassHeading(0f, CompassAccuracy.MEDIUM),
     val navigationTarget: NavigationTargetPoint? = null,
     val latestMotionProvider: () -> MotionSample? = { null },
     val onLocalGpsReady: (ResolvedLocation) -> Unit = {}
-)
+) {
+    override fun toString(): String {
+        val keyLabel = if (what3wordsApiKey.isNullOrBlank()) "<none>" else "<redacted>"
+        val imageLabel = "<${imageBase64?.length ?: 0} chars>"
+        return "ReconcileInput(consentGranted=$consentGranted, imageBase64=$imageLabel, " +
+            "what3wordsApiKey=$keyLabel, orientation=$orientation, navigationTarget=$navigationTarget)"
+    }
+}
 
 /**
  * Live motion sample read when the hosted response arrives for dead-reckoning delta compensation.
@@ -46,8 +60,19 @@ data class MotionSample(
 )
 
 /**
- * Orchestrates hosted `maya-spatial-edge` reconciliation (both no-photo and CameraX with-photo),
- * applies dead-reckoning delta compensation over round-trip latency, and guarantees safe
+ * Optional enrichment and runtime hooks for [ReconcileLocationUseCase] keeping primary constructor
+ * arity strictly below Detekt's `LongParameterList` threshold.
+ */
+data class ReconcileRuntimeOptions(
+    val what3WordsResolver: What3WordsResolver = NoOpWhat3WordsResolver,
+    val clockEpochMs: () -> Long = { System.currentTimeMillis() },
+    val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger
+)
+
+/**
+ * Orchestrates hosted `maya-spatial-edge` reconciliation (both no-photo and CameraX with-photo)
+ * for Maya Guide Me, applies dead-reckoning delta compensation over round-trip latency, enriches
+ * post-dead-reckoning coordinates with optional BYOK `what3words`, and guarantees safe
  * `RAW_GPS_FALLBACK` using the latest local GPS fix on offline, timeout, non-2xx, or server fallback.
  */
 class ReconcileLocationUseCase(
@@ -55,9 +80,12 @@ class ReconcileLocationUseCase(
     private val locationProvider: LocationProvider,
     private val cellularProvider: CellularTelemetryProvider,
     private val networkProvider: NetworkConnectivityProvider,
-    private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
-    val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger
+    options: ReconcileRuntimeOptions = ReconcileRuntimeOptions()
 ) {
+
+    private val what3WordsResolver: What3WordsResolver = options.what3WordsResolver
+    private val clockEpochMs: () -> Long = options.clockEpochMs
+    val diagnosticsLogger: GuidanceDiagnosticsLogger = options.diagnosticsLogger
 
     /**
      * Executes spatial reconciliation behind the mandatory consent gate.
@@ -148,7 +176,13 @@ class ReconcileLocationUseCase(
                     "fallback=RAW_GPS_FALLBACK reason=${error::class.simpleName}"
                 )
                 val latestFix = latestValidatedLocalFixOr(initialFix)
-                GuidanceResult.Success(buildRawGpsFallback(latestFix, input.navigationTarget))
+                val fallbackFix = buildRawGpsFallback(latestFix, input.navigationTarget)
+                val resolvedWords = resolveWhat3WordsIfAllowed(
+                    latitude = fallbackFix.latitude,
+                    longitude = fallbackFix.longitude,
+                    input = input
+                )
+                GuidanceResult.Success(fallbackFix.copy(what3words = resolvedWords))
             }
         )
     }
@@ -157,16 +191,49 @@ class ReconcileLocationUseCase(
         remoteFix: ReconciledFix,
         snapshot: SpatialSnapshot,
         input: ReconcileInput
-    ): ReconciledFix = if (remoteFix.locationSource == LocationSource.RAW_GPS_FALLBACK) {
-        val latestFix = latestValidatedLocalFixOr(snapshot.gpsRaw)
-        buildRawGpsFallback(
-            fix = latestFix,
-            target = input.navigationTarget,
-            waypoints = remoteFix.comparableWaypoints,
-            confidence = remoteFix.confidenceScore
+    ): ReconciledFix {
+        val postDrFix = if (remoteFix.locationSource == LocationSource.RAW_GPS_FALLBACK) {
+            val latestFix = latestValidatedLocalFixOr(snapshot.gpsRaw)
+            buildRawGpsFallback(
+                fix = latestFix,
+                target = input.navigationTarget,
+                waypoints = remoteFix.comparableWaypoints,
+                confidence = remoteFix.confidenceScore
+            )
+        } else {
+            applyDeadReckoning(remoteFix, snapshot, input.latestMotionProvider())
+        }
+        val dedupedWaypoints = WaypointDeduplicator.deduplicate(postDrFix.comparableWaypoints)
+        val hasImage = !snapshot.image768HighpassBase64.isNullOrBlank()
+        val frameSubmitted = hasImage && postDrFix.locationSource == LocationSource.HOSTED_RECONCILED
+        val resolvedWords = resolveWhat3WordsIfAllowed(
+            latitude = postDrFix.latitude,
+            longitude = postDrFix.longitude,
+            input = input
         )
-    } else {
-        applyDeadReckoning(remoteFix, snapshot, input.latestMotionProvider())
+        return postDrFix.copy(
+            comparableWaypoints = dedupedWaypoints,
+            what3words = resolvedWords,
+            visualFrameSubmitted = frameSubmitted
+        )
+    }
+
+    private suspend fun resolveWhat3WordsIfAllowed(
+        latitude: Double,
+        longitude: Double,
+        input: ReconcileInput
+    ): String? {
+        val trimmedKey = input.what3wordsApiKey?.trim().orEmpty()
+        val canEnrich = input.consentGranted && trimmedKey.isNotEmpty() && networkProvider.isOnline()
+        return if (canEnrich) {
+            what3WordsResolver.resolveThreeWords(
+                latitude = latitude,
+                longitude = longitude,
+                apiKey = trimmedKey
+            )
+        } else {
+            null
+        }
     }
 
     private suspend fun latestValidatedLocalFixOr(fallback: GpsFix): GpsFix {
@@ -211,7 +278,7 @@ class ReconcileLocationUseCase(
     private fun buildRawGpsFallback(
         fix: GpsFix,
         target: NavigationTargetPoint?,
-        waypoints: List<maya.domain.reconcile.ComparableWaypoint> = emptyList(),
+        waypoints: List<ComparableWaypoint> = emptyList(),
         confidence: Float = FALLBACK_CONFIDENCE
     ): ReconciledFix {
         val vector = target?.let { computeTargetVector(fix.latitude, fix.longitude, it) }

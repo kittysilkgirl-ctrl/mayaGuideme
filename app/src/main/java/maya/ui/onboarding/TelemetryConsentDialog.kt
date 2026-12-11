@@ -44,7 +44,9 @@ fun TelemetryConsentDialog(
             Text(
                 text = "To resolve your location and provide guidance, Maya Guide Me sends mobile " +
                     "network triangulation details, GPS coordinates, and location photos to our " +
-                    "location resolution service.\n\n" +
+                    "location resolution service. If you optionally configure a what3words API key, " +
+                    "resolved coordinates are also sent over HTTPS to api.what3words.com to look up " +
+                    "the corresponding 3-word address.\n\n" +
                     "This data is processed ephemerally and will not be stored. " +
                     "Do you agree to allow Maya Guide Me to transmit this data when resolving your location?",
                 style = MaterialTheme.typography.bodyMedium

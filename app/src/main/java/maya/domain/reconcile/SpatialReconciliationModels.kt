@@ -48,7 +48,8 @@ data class ComparableWaypoint(
 )
 
 /**
- * Verified spatial reconciliation outcome (either hosted Overpass+Gemini or safe raw-GPS fallback).
+ * Verified spatial reconciliation outcome (either hosted Overpass+Gemini or safe raw-GPS fallback)
+ * in Maya Guide Me.
  */
 data class ReconciledFix(
     val latitude: Double,
@@ -58,5 +59,7 @@ data class ReconciledFix(
     val locationSource: LocationSource,
     val comparableWaypoints: List<ComparableWaypoint> = emptyList(),
     val headingToDestinationDeg: Float? = null,
-    val distanceToDestinationMeters: Float? = null
+    val distanceToDestinationMeters: Float? = null,
+    val what3words: String? = null,
+    val visualFrameSubmitted: Boolean = false
 )

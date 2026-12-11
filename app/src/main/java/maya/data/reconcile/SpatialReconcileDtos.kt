@@ -12,6 +12,7 @@ import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
 import maya.domain.reconcile.SpatialSnapshot
+import maya.domain.reconcile.WaypointDeduplicator
 
 private const val MAX_COMPARABLE_WAYPOINTS = 5
 
@@ -267,17 +268,8 @@ private fun parseWaypointDtoOrNull(node: JsonVal): ComparableWaypointDto? {
  * Verified by:
  * - SpatialReconcileDtosTest.`deserializes SpatialReconcileResponse and maps DTO to domain ReconciledFix`
  */
-fun SpatialReconcileResponseDto.toDomain(): ReconciledFix = ReconciledFix(
-    latitude = reconciledLocation.latitude,
-    longitude = reconciledLocation.longitude,
-    accuracyMeters = reconciledLocation.accuracyM,
-    confidenceScore = confidenceScore,
-    locationSource = if (fallbackToRawGps) {
-        LocationSource.RAW_GPS_FALLBACK
-    } else {
-        LocationSource.HOSTED_RECONCILED
-    },
-    comparableWaypoints = comparableWaypoints.take(MAX_COMPARABLE_WAYPOINTS).map { dto ->
+fun SpatialReconcileResponseDto.toDomain(): ReconciledFix {
+    val mappedWaypoints = comparableWaypoints.take(MAX_COMPARABLE_WAYPOINTS).map { dto ->
         ComparableWaypoint(
             name = dto.name,
             category = dto.category,
@@ -286,7 +278,19 @@ fun SpatialReconcileResponseDto.toDomain(): ReconciledFix = ReconciledFix(
             distanceMeters = dto.distanceM,
             bearingDegrees = dto.bearingDeg
         )
-    },
-    headingToDestinationDeg = headingToDestinationDeg,
-    distanceToDestinationMeters = distanceToDestinationM
-)
+    }
+    return ReconciledFix(
+        latitude = reconciledLocation.latitude,
+        longitude = reconciledLocation.longitude,
+        accuracyMeters = reconciledLocation.accuracyM,
+        confidenceScore = confidenceScore,
+        locationSource = if (fallbackToRawGps) {
+            LocationSource.RAW_GPS_FALLBACK
+        } else {
+            LocationSource.HOSTED_RECONCILED
+        },
+        comparableWaypoints = WaypointDeduplicator.deduplicate(mappedWaypoints),
+        headingToDestinationDeg = headingToDestinationDeg,
+        distanceToDestinationMeters = distanceToDestinationM
+    )
+}

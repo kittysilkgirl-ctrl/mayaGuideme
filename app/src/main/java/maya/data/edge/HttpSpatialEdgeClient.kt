@@ -14,11 +14,13 @@ import maya.data.json.asArr
 import maya.data.json.asDouble
 import maya.data.json.asString
 import maya.data.json.get
+import maya.data.location.HttpWhat3WordsResolver
 import maya.domain.edge.AtomicLocationPayload
 import maya.domain.edge.SpatialEdgeClient
 import maya.domain.image.EncodedSpatialImage
 import maya.domain.image.SPATIAL_MAX_EDGE_PX
 import maya.domain.image.SPATIAL_PREPROCESSING_TAG
+import maya.domain.location.What3WordsResolver
 import maya.domain.logging.GuidanceDiagnosticsLogger
 import maya.domain.logging.NoOpGuidanceDiagnosticsLogger
 import maya.domain.model.CellTowerSample
@@ -29,7 +31,6 @@ import maya.domain.model.ResolutionSource
 import maya.domain.model.ResolvedLocation
 import maya.domain.model.TelemetryValidators
 import okhttp3.Call
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -49,7 +50,12 @@ class HttpSpatialEdgeClient(
     private val callFactory: Call.Factory = defaultOkHttpClient(),
     private val edgeServiceBaseUrlProvider: () -> String? = { null },
     private val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val what3WordsResolver: What3WordsResolver = HttpWhat3WordsResolver(
+        callFactory = callFactory,
+        diagnosticsLogger = diagnosticsLogger,
+        ioDispatcher = ioDispatcher
+    )
 ) : SpatialEdgeClient {
 
     /**
@@ -116,7 +122,7 @@ class HttpSpatialEdgeClient(
         }
     }
 
-    private fun executeDirectGeminiCall(
+    private suspend fun executeDirectGeminiCall(
         url: String,
         host: String,
         apiKey: String,
@@ -130,18 +136,18 @@ class HttpSpatialEdgeClient(
             .post(buildGeminiRequestBody(payload).toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        return executeHttpRequest(request, host) { bodyText ->
-            val parsed = parseDirectGeminiSuccess(bodyText, payload)
-            if (parsed is GuidanceResult.Success && !what3wordsApiKey.isNullOrBlank()) {
-                val threeWords = fetchBestEffortWhat3Words(
-                    latitude = parsed.value.latitude,
-                    longitude = parsed.value.longitude,
-                    apiKey = what3wordsApiKey.trim()
-                )
-                GuidanceResult.Success(parsed.value.copy(what3words = threeWords))
-            } else {
-                parsed
-            }
+        val parsed = executeHttpRequest(request, host) { bodyText ->
+            parseDirectGeminiSuccess(bodyText, payload)
+        }
+        return if (parsed is GuidanceResult.Success && !what3wordsApiKey.isNullOrBlank()) {
+            val threeWords = what3WordsResolver.resolveThreeWords(
+                latitude = parsed.value.latitude,
+                longitude = parsed.value.longitude,
+                apiKey = what3wordsApiKey
+            )
+            GuidanceResult.Success(parsed.value.copy(what3words = threeWords))
+        } else {
+            parsed
         }
     }
 
@@ -289,37 +295,10 @@ class HttpSpatialEdgeClient(
         }
     }
 
-    private fun fetchBestEffortWhat3Words(
-        latitude: Double,
-        longitude: Double,
-        apiKey: String
-    ): String? {
-        val url = WHAT3WORDS_CONVERT_URL.toHttpUrlOrNull()
-            ?.newBuilder()
-            ?.addQueryParameter("coordinates", "$latitude,$longitude")
-            ?.build()
-            ?: return null
-
-        val request = Request.Builder()
-            .url(url)
-            .header("X-Api-Key", apiKey)
-            .get()
-            .build()
-
-        return try {
-            callFactory.newCall(request).execute().use { response ->
-                if (response.isSuccessful) parseWhat3WordsBody(response.body.string()) else null
-            }
-        } catch (_: IOException) {
-            null
-        }
-    }
-
     companion object {
         private const val HEADER_GOOG_API_KEY = "x-goog-api-key"
         private const val CLIENT_TIMEOUT_SECONDS = 15L
         private const val HTTP_OK = 200
-        private const val WHAT3WORDS_CONVERT_URL = "https://api.what3words.com/v3/convert-to-3wa"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
@@ -439,10 +418,3 @@ private fun serializeImage(image: EncodedSpatialImage): JsonVal = JsonVal.Obj(
         "base64_data" to JsonVal.Str(image.base64Data)
     )
 )
-
-private fun parseWhat3WordsBody(bodyText: String): String? {
-    val words = MinimalJson.parse(bodyText)["words"].asString()?.trim()
-    return words?.takeIf { it.isNotEmpty() }?.let {
-        if (it.startsWith("///")) it else "///$it"
-    }
-}

@@ -670,66 +670,103 @@ class GuidanceViewModelTest {
         assertFalse(viewModel.uiState.value.isResolving)
     }
 
-    private data class FakeProviders(
-        val locationResult: GuidanceResult<GpsFix> = GuidanceResult.Success(
-            GpsFix(51.75200, -1.25770, null, 5f, null, 200L, 1_700_000_000_000L)
-        ),
-        val compassProvider: CompassSensorProvider = object : CompassSensorProvider {
-            override fun observeHeading(): Flow<GuidanceResult<CompassHeading>> =
-                flowOf(GuidanceResult.Success(CompassHeading(0f, CompassAccuracy.HIGH)))
-        },
-        val networkProvider: NetworkConnectivityProvider = object : NetworkConnectivityProvider {
-            override fun isOnline(): Boolean = true
-        }
-    )
+    @Test
+    fun `hosted no-photo Find Me populates w3w activates OSM and W3W and expires stale methodology tiles`() {
+        val store = InMemorySecurePreferencesStore(
+            initialConsentGranted = true,
+            initialWhat3wordsApiKey = "w3w-live-key"
+        )
+        val viewModel = createHostedViewModel(
+            store = store,
+            what3WordsResolver = maya.domain.location.What3WordsResolver { _, _, _ ->
+                "///index.home.raft"
+            },
+            repository = maya.domain.reconcile.SpatialReconciliationRepository {
+                Result.success(
+                    maya.domain.reconcile.ReconciledFix(
+                        latitude = 51.75340,
+                        longitude = -1.25400,
+                        accuracyMeters = 4.0f,
+                        confidenceScore = 0.89f,
+                        locationSource = maya.domain.reconcile.LocationSource.HOSTED_RECONCILED
+                    )
+                )
+            }
+        )
+        viewModel.onPermissionsUpdated(hasCameraPermission = true, hasLocationPermission = true, false)
+        viewModel.dismissCameraFrame()
+
+        // When: hosted no-photo Find Me executes
+        viewModel.onFindMeClick()
+        val state = viewModel.uiState.value
+
+        // Then: ///index.home.raft populated, TELEMETRY_REFINED recorded, GPS/IMU/OSM/W3W ACTIVE, VIS STANDBY
+        assertEquals("///index.home.raft", state.secondaryLocationReadout)
+        assertEquals(ResolutionSource.TELEMETRY_REFINED, state.resolvedLocation?.resolutionSource)
+        val fixTs = requireNotNull(state.lastFixRecordedEpochMs)
+        val freshTiles = state.methodologyTilesAt(fixTs + 10_000L).associate { it.id to it.health }
+        assertEquals(MethodologyHealth.ACTIVE, freshTiles[MethodologyTileId.GPS])
+        assertEquals(MethodologyHealth.ACTIVE, freshTiles[MethodologyTileId.IMU])
+        assertEquals(MethodologyHealth.ACTIVE, freshTiles[MethodologyTileId.OSM])
+        assertEquals(MethodologyHealth.STANDBY_OR_FALLBACK, freshTiles[MethodologyTileId.VIS])
+        assertEquals(MethodologyHealth.ACTIVE, freshTiles[MethodologyTileId.W3W])
+
+        // When: 180s elapses past fix timestamp (> 120s freshness window)
+        val staleTiles = state.methodologyTilesAt(fixTs + 180_000L).associate { it.id to it.health }
+        assertEquals(MethodologyHealth.STANDBY_OR_FALLBACK, staleTiles[MethodologyTileId.GPS])
+        assertEquals(MethodologyHealth.STANDBY_OR_FALLBACK, staleTiles[MethodologyTileId.OSM])
+        assertEquals(MethodologyHealth.STANDBY_OR_FALLBACK, staleTiles[MethodologyTileId.W3W])
+    }
+
+    @Test
+    fun `hosted photo Take Picture activates VIS tile and About sheet toggles cleanly`() {
+        val store = InMemorySecurePreferencesStore(initialConsentGranted = true)
+        val viewModel = createHostedViewModel(
+            store = store,
+            repository = maya.domain.reconcile.SpatialReconciliationRepository {
+                Result.success(
+                    maya.domain.reconcile.ReconciledFix(
+                        latitude = 51.75340,
+                        longitude = -1.25400,
+                        accuracyMeters = 3.5f,
+                        confidenceScore = 0.93f,
+                        locationSource = maya.domain.reconcile.LocationSource.HOSTED_RECONCILED
+                    )
+                )
+            }
+        )
+        viewModel.onPermissionsUpdated(true, true, false)
+
+        // When: user captures photo and toggles About sheet
+        viewModel.onTakePicture()
+        val state = viewModel.uiState.value
+        val fixTs = requireNotNull(state.lastFixRecordedEpochMs)
+        val tiles = state.methodologyTilesAt(fixTs).associate { it.id to it.health }
+
+        assertEquals(ResolutionSource.VISUAL_AND_TELEMETRY_FUSION, state.resolvedLocation?.resolutionSource)
+        assertEquals(MethodologyHealth.ACTIVE, tiles[MethodologyTileId.VIS])
+        assertTrue(buildTalkBackDescription(state.methodologyTilesAt(fixTs)).contains("visual frame submitted"))
+
+        assertFalse(viewModel.uiState.value.isAboutSheetVisible)
+        viewModel.openAboutSheet()
+        assertTrue(viewModel.uiState.value.isAboutSheetVisible)
+        viewModel.dismissAboutSheet()
+        assertFalse(viewModel.uiState.value.isAboutSheetVisible)
+    }
 
     private fun createHostedViewModel(
         store: InMemorySecurePreferencesStore,
         repository: maya.domain.reconcile.SpatialReconciliationRepository,
-        isOnline: Boolean = true
-    ): GuidanceViewModel {
-        val locationProvider = object : LocationProvider {
-            override fun isLocationEnabled(): Boolean = true
-            override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> =
-                GuidanceResult.Success(
-                    GpsFix(51.75200, -1.25770, null, 5f, null, 200L, 1_700_000_000_000L)
-                )
-        }
-        val cellularProvider = object : CellularTelemetryProvider {
-            override suspend fun collectCellularTelemetry(timeoutMs: Long): CellularTelemetry? = null
-        }
-        val networkProvider = object : NetworkConnectivityProvider {
-            override fun isOnline(): Boolean = isOnline
-        }
-        val resolveUseCase = ResolveGuidanceLocationUseCase(
-            locationProvider = locationProvider,
-            cellularProvider = cellularProvider,
-            edgeClient = LocalGpsAnchoredEdgeClient()
-        )
-        val reconcileUseCase = maya.domain.usecase.ReconcileLocationUseCase(
-            repository = repository,
-            locationProvider = locationProvider,
-            cellularProvider = cellularProvider,
-            networkProvider = networkProvider
-        )
-        return GuidanceViewModel(
-            preferencesStore = store,
-            cameraCaptureGateway = object : CameraCaptureGateway {
-                override suspend fun captureAndProcess(): GuidanceResult<EncodedSpatialImage> =
-                    GuidanceResult.Success(sampleEncodedImage())
-            },
-            interactors = GuidanceInteractors(
-                resolveLocationUseCase = resolveUseCase,
-                reconcileLocationUseCase = reconcileUseCase
-            ),
-            compassSensorProvider = object : CompassSensorProvider {
-                override fun observeHeading(): Flow<GuidanceResult<CompassHeading>> =
-                    flowOf(GuidanceResult.Success(CompassHeading(45f, CompassAccuracy.HIGH)))
-            },
-            networkConnectivityProvider = networkProvider,
-            externalScope = testScope
-        )
-    }
+        isOnline: Boolean = true,
+        what3WordsResolver: maya.domain.location.What3WordsResolver =
+            maya.domain.location.NoOpWhat3WordsResolver
+    ): GuidanceViewModel = buildHostedTestViewModel(
+        store = store,
+        repository = repository,
+        isOnline = isOnline,
+        what3WordsResolver = what3WordsResolver,
+        scope = testScope
+    )
 
     private fun createViewModel(
         store: InMemorySecurePreferencesStore,
@@ -739,36 +776,116 @@ class GuidanceViewModelTest {
         },
         edgeClient: SpatialEdgeClient = LocalGpsAnchoredEdgeClient(),
         providers: FakeProviders = FakeProviders()
-    ): GuidanceViewModel {
-        val useCase = ResolveGuidanceLocationUseCase(
-            locationProvider = object : LocationProvider {
-                override fun isLocationEnabled(): Boolean = true
-                override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> =
-                    providers.locationResult
-            },
-            cellularProvider = object : CellularTelemetryProvider {
-                override suspend fun collectCellularTelemetry(timeoutMs: Long): CellularTelemetry? = null
-            },
-            edgeClient = edgeClient
-        )
-        return GuidanceViewModel(
-            preferencesStore = store,
-            cameraCaptureGateway = cameraGateway,
-            resolveLocationUseCase = useCase,
-            compassSensorProvider = providers.compassProvider,
-            networkConnectivityProvider = providers.networkProvider,
-            externalScope = testScope
-        )
-    }
-
-    private fun sampleEncodedImage() = EncodedSpatialImage(
-        widthPx = 4,
-        heightPx = 4,
-        base64Data = "dGVzdA==",
-        thumbnailArgbPixels = IntArray(16) { 0xFF808080.toInt() }
+    ): GuidanceViewModel = buildLegacyTestViewModel(
+        store = store,
+        cameraGateway = cameraGateway,
+        edgeClient = edgeClient,
+        providers = providers,
+        scope = testScope
     )
 
     private companion object {
         const val SWALLOWED_FALLBACK_MESSAGE = "Something went wrong, please try again"
     }
 }
+
+private data class FakeProviders(
+    val locationResult: GuidanceResult<GpsFix> = GuidanceResult.Success(
+        GpsFix(51.75200, -1.25770, null, 5f, null, 200L, 1_700_000_000_000L)
+    ),
+    val compassProvider: CompassSensorProvider = object : CompassSensorProvider {
+        override fun observeHeading(): Flow<GuidanceResult<CompassHeading>> =
+            flowOf(GuidanceResult.Success(CompassHeading(0f, CompassAccuracy.HIGH)))
+    },
+    val networkProvider: NetworkConnectivityProvider = object : NetworkConnectivityProvider {
+        override fun isOnline(): Boolean = true
+    }
+)
+
+private fun buildHostedTestViewModel(
+    store: InMemorySecurePreferencesStore,
+    repository: maya.domain.reconcile.SpatialReconciliationRepository,
+    isOnline: Boolean,
+    what3WordsResolver: maya.domain.location.What3WordsResolver,
+    scope: CoroutineScope
+): GuidanceViewModel {
+    val locationProvider = object : LocationProvider {
+        override fun isLocationEnabled(): Boolean = true
+        override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> =
+            GuidanceResult.Success(
+                GpsFix(51.75200, -1.25770, null, 5f, null, 200L, 1_700_000_000_000L)
+            )
+    }
+    val cellularProvider = object : CellularTelemetryProvider {
+        override suspend fun collectCellularTelemetry(timeoutMs: Long): CellularTelemetry? = null
+    }
+    val networkProvider = object : NetworkConnectivityProvider {
+        override fun isOnline(): Boolean = isOnline
+    }
+    val resolveUseCase = ResolveGuidanceLocationUseCase(
+        locationProvider = locationProvider,
+        cellularProvider = cellularProvider,
+        edgeClient = LocalGpsAnchoredEdgeClient()
+    )
+    val reconcileUseCase = maya.domain.usecase.ReconcileLocationUseCase(
+        repository = repository,
+        locationProvider = locationProvider,
+        cellularProvider = cellularProvider,
+        networkProvider = networkProvider,
+        options = maya.domain.usecase.ReconcileRuntimeOptions(
+            what3WordsResolver = what3WordsResolver
+        )
+    )
+    return GuidanceViewModel(
+        preferencesStore = store,
+        cameraCaptureGateway = object : CameraCaptureGateway {
+            override suspend fun captureAndProcess(): GuidanceResult<EncodedSpatialImage> =
+                GuidanceResult.Success(sampleEncodedImage())
+        },
+        interactors = GuidanceInteractors(
+            resolveLocationUseCase = resolveUseCase,
+            reconcileLocationUseCase = reconcileUseCase
+        ),
+        compassSensorProvider = object : CompassSensorProvider {
+            override fun observeHeading(): Flow<GuidanceResult<CompassHeading>> =
+                flowOf(GuidanceResult.Success(CompassHeading(45f, CompassAccuracy.HIGH)))
+        },
+        networkConnectivityProvider = networkProvider,
+        externalScope = scope
+    )
+}
+
+private fun buildLegacyTestViewModel(
+    store: InMemorySecurePreferencesStore,
+    cameraGateway: CameraCaptureGateway,
+    edgeClient: SpatialEdgeClient,
+    providers: FakeProviders,
+    scope: CoroutineScope
+): GuidanceViewModel {
+    val useCase = ResolveGuidanceLocationUseCase(
+        locationProvider = object : LocationProvider {
+            override fun isLocationEnabled(): Boolean = true
+            override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> =
+                providers.locationResult
+        },
+        cellularProvider = object : CellularTelemetryProvider {
+            override suspend fun collectCellularTelemetry(timeoutMs: Long): CellularTelemetry? = null
+        },
+        edgeClient = edgeClient
+    )
+    return GuidanceViewModel(
+        preferencesStore = store,
+        cameraCaptureGateway = cameraGateway,
+        resolveLocationUseCase = useCase,
+        compassSensorProvider = providers.compassProvider,
+        networkConnectivityProvider = providers.networkProvider,
+        externalScope = scope
+    )
+}
+
+private fun sampleEncodedImage() = EncodedSpatialImage(
+    widthPx = 4,
+    heightPx = 4,
+    base64Data = "dGVzdA==",
+    thumbnailArgbPixels = IntArray(16) { 0xFF808080.toInt() }
+)

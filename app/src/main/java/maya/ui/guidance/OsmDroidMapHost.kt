@@ -96,12 +96,13 @@ fun OsmDroidMapHost(
         modifier = modifier,
         update = { mapView ->
             mapView.setUseDataConnection(!uiState.isOffline)
-            mapView.setMultiTouchControls(!uiState.isResolving)
-            mapHolder.waypointsOverlay.waypoints = uiState.comparableWaypoints
+            mapView.setMultiTouchControls(true)
 
             val targetPoint = uiState.resolvedLocation?.let { GeoPoint(it.latitude, it.longitude) }
             val previousPoint = mapHolder.markerOverlay.location
             mapHolder.markerOverlay.location = targetPoint
+            mapHolder.waypointsOverlay.primaryLocation = targetPoint
+            mapHolder.waypointsOverlay.waypoints = uiState.comparableWaypoints
 
             if (targetPoint != null &&
                 (targetPoint != previousPoint || uiState.mapCenterTrigger != mapHolder.lastCenteredTrigger)

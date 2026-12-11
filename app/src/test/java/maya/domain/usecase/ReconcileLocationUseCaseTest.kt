@@ -211,7 +211,110 @@ class ReconcileLocationUseCaseTest {
         assertEquals(LocationSource.RAW_GPS_FALLBACK, fix.locationSource)
         assertEquals(51.7522, fix.latitude, 1e-6)
         assertEquals(1, fix.comparableWaypoints.size)
+        assertEquals(false, fix.visualFrameSubmitted)
     }
+
+    @Test
+    fun `ReconcileInput toString redacts what3wordsApiKey and raw imageBase64`() {
+        val populated = ReconcileInput(
+            consentGranted = true,
+            imageBase64 = "SENSITIVE_BASE64_PAYLOAD_BYTES",
+            what3wordsApiKey = "w3w-super-secret-key"
+        )
+        val rendered = populated.toString()
+        assertTrue(rendered.contains("what3wordsApiKey=<redacted>"))
+        assertTrue(rendered.contains("imageBase64=<30 chars>"))
+        assertEquals(false, rendered.contains("w3w-super-secret-key"))
+        assertEquals(false, rendered.contains("SENSITIVE_BASE64_PAYLOAD_BYTES"))
+
+        val empty = ReconcileInput(consentGranted = true, imageBase64 = null, what3wordsApiKey = "  ")
+        assertTrue(empty.toString().contains("what3wordsApiKey=<none>"))
+        assertTrue(empty.toString().contains("imageBase64=<0 chars>"))
+    }
+
+    @Test
+    fun `what3words skips without consent and enriches post-dead-reckoning coordinates`() =
+        runBlocking {
+            var nowMs = 1_700_000_000_000L
+            var w3wLat: Double? = null
+            var w3wLon: Double? = null
+            var w3wCalls = 0
+            val repository = SpatialReconciliationRepository {
+                nowMs += 3_000L
+                Result.success(
+                    ReconciledFix(
+                        latitude = 51.500000,
+                        longitude = -0.120000,
+                        accuracyMeters = 4f,
+                        confidenceScore = 0.88f,
+                        locationSource = LocationSource.HOSTED_RECONCILED
+                    )
+                )
+            }
+            val useCase = createUseCase(
+                repository = repository,
+                clockEpochMs = { nowMs },
+                what3WordsResolver = { lat, lon, _ ->
+                    w3wCalls++
+                    w3wLat = lat
+                    w3wLon = lon
+                    "///filled.count.soap"
+                }
+            )
+
+            val denied = useCase.execute(
+                ReconcileInput(consentGranted = false, what3wordsApiKey = "w3w-key")
+            )
+            assertTrue(denied is GuidanceResult.Failure)
+            assertEquals(0, w3wCalls)
+
+            val noPhotoResult = useCase.execute(
+                ReconcileInput(
+                    consentGranted = true,
+                    imageBase64 = null,
+                    what3wordsApiKey = "w3w-key",
+                    latestMotionProvider = { MotionSample(speedMps = 2.0f, headingDegrees = 0f) }
+                )
+            )
+            val noPhotoFix = (noPhotoResult as GuidanceResult.Success).value
+            assertEquals(1, w3wCalls)
+            assertEquals(noPhotoFix.latitude, w3wLat ?: 0.0, 1e-9)
+            assertEquals(noPhotoFix.longitude, w3wLon ?: 0.0, 1e-9)
+            assertTrue("Expected post-DR latitude > 51.500040", (w3wLat ?: 0.0) > 51.500040)
+            assertEquals("///filled.count.soap", noPhotoFix.what3words)
+            assertEquals(false, noPhotoFix.visualFrameSubmitted)
+        }
+
+    @Test
+    fun `photo reconciliation sets visualFrameSubmitted and preserves HOSTED_RECONCILED on null w3w`() =
+        runBlocking {
+            val repository = SpatialReconciliationRepository {
+                Result.success(
+                    ReconciledFix(
+                        latitude = 51.500000,
+                        longitude = -0.120000,
+                        accuracyMeters = 4f,
+                        confidenceScore = 0.88f,
+                        locationSource = LocationSource.HOSTED_RECONCILED
+                    )
+                )
+            }
+            val nullW3wUseCase = createUseCase(
+                repository = repository,
+                what3WordsResolver = { _, _, _ -> null }
+            )
+            val photoResult = nullW3wUseCase.execute(
+                ReconcileInput(
+                    consentGranted = true,
+                    imageBase64 = "dGVzdA==",
+                    what3wordsApiKey = "w3w-key"
+                )
+            )
+            val photoFix = (photoResult as GuidanceResult.Success).value
+            assertEquals(LocationSource.HOSTED_RECONCILED, photoFix.locationSource)
+            assertNull(photoFix.what3words)
+            assertEquals(true, photoFix.visualFrameSubmitted)
+        }
 
     private fun createUseCase(
         repository: SpatialReconciliationRepository,
@@ -223,7 +326,9 @@ class ReconcileLocationUseCaseTest {
                 )
         },
         isOnline: Boolean = true,
-        clockEpochMs: () -> Long = { 1_700_000_000_000L }
+        clockEpochMs: () -> Long = { 1_700_000_000_000L },
+        what3WordsResolver: maya.domain.location.What3WordsResolver =
+            maya.domain.location.NoOpWhat3WordsResolver
     ): ReconcileLocationUseCase = ReconcileLocationUseCase(
         repository = repository,
         locationProvider = locationProvider,
@@ -234,6 +339,9 @@ class ReconcileLocationUseCaseTest {
             override fun isOnline(): Boolean = isOnline
             override fun currentTransportType(): String = if (isOnline) "WIFI" else "OFFLINE"
         },
-        clockEpochMs = clockEpochMs
+        options = ReconcileRuntimeOptions(
+            what3WordsResolver = what3WordsResolver,
+            clockEpochMs = clockEpochMs
+        )
     )
 }
