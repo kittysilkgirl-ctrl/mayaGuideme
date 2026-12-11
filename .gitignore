@@ -2,7 +2,13 @@
 build/
 app/build/
 local.properties
+.secrets/
 *.iml
 .idea/
 *.apk
 *.aab
+.env
+**/.env
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/

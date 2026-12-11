@@ -1,11 +1,23 @@
 @file:Suppress("UseTomlInstead")
 
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
     id("io.gitlab.arturbosch.detekt")
 }
+
+val localProperties = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.isFile) {
+        localFile.inputStream().use(::load)
+    }
+}
+
+fun escapeBuildConfigString(raw: String): String =
+    "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "maya"
@@ -18,6 +30,22 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0-edge"
+
+        val edgeBaseUrl = (
+            localProperties.getProperty("MAYA_EDGE_BASE_URL")
+                ?: System.getenv("MAYA_EDGE_BASE_URL")
+                ?: ""
+            ).trim()
+        val secretKeyFile = rootProject.file(".secrets/edge_api_key")
+        val fileApiKey = if (secretKeyFile.isFile) secretKeyFile.readText().trim() else null
+        val edgeApiKey = (
+            localProperties.getProperty("MAYA_EDGE_API_KEY")
+                ?: System.getenv("MAYA_EDGE_API_KEY")
+                ?: fileApiKey
+                ?: ""
+            ).trim()
+        buildConfigField("String", "MAYA_EDGE_BASE_URL", escapeBuildConfigString(edgeBaseUrl))
+        buildConfigField("String", "MAYA_EDGE_API_KEY", escapeBuildConfigString(edgeApiKey))
     }
 
     buildTypes {
@@ -33,6 +61,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -78,6 +107,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-location:21.4.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
+    implementation(libs.osmdroid.android)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.tink.android)
 }

@@ -3,63 +3,57 @@ package maya.core.storage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 
 /**
- * Contract for securely persisting user consent and optional Bring-Your-Own-Key (BYOK)
- * credentials (Gemini API key, what3words API key).
+ * Contract for securely persisting user consent, optional Bring-Your-Own-Key (BYOK)
+ * credentials, and optional runtime overrides for the hosted `maya-spatial-edge` endpoint.
  *
  * Exposes observable reactive streams via [Flow] and suspending update functions to allow
- * asynchronous persistence (e.g. DataStore + Tink AEAD) without blocking the main/UI thread.
+ * asynchronous persistence (DataStore + Tink AEAD) without blocking the main/UI thread.
  */
 interface SecurePreferencesStore {
 
-    /**
-     * Emits whether mandatory first-run telemetry consent has been granted.
-     * Defaults to false until explicitly accepted.
-     */
     val consentGrantedFlow: Flow<Boolean>
 
-    /**
-     * Emits the optional user-supplied Gemini API key, or null if using the free-tier default.
-     */
     val geminiApiKeyFlow: Flow<String?>
 
-    /**
-     * Emits the optional user-supplied what3words API key, or null if disabled.
-     */
     val what3wordsApiKeyFlow: Flow<String?>
 
     /**
-     * Persists the user's telemetry consent decision.
+     * Emits an optional user-overridden `maya-spatial-edge` base URL, or null to use `BuildConfig`.
      */
+    val edgeBaseUrlFlow: Flow<String?>
+        get() = flowOf(null)
+
+    /**
+     * Emits an optional user-overridden `maya-spatial-edge` Bearer API key, or null to use `BuildConfig`.
+     */
+    val edgeApiKeyFlow: Flow<String?>
+        get() = flowOf(null)
+
     suspend fun setConsentGranted(granted: Boolean)
 
-    /**
-     * Persists or clears (if blank/null) the custom Gemini API key.
-     */
     suspend fun setGeminiApiKey(apiKey: String?)
 
-    /**
-     * Persists or clears (if blank/null) the custom what3words API key.
-     */
     suspend fun setWhat3wordsApiKey(apiKey: String?)
 
-    /**
-     * Clears all stored keys and consent (useful for reset, corruption recovery, or logout).
-     */
+    suspend fun setEdgeBaseUrl(baseUrl: String?) = Unit
+
+    suspend fun setEdgeApiKey(apiKey: String?) = Unit
+
     suspend fun clear()
 }
 
 /**
- * Pure in-memory implementation of [SecurePreferencesStore].
- *
- * Backed by thread-safe [MutableStateFlow] instances. Can be used in unit tests,
- * Compose previews, and early prototype wiring without touching Android Keystore or disk.
+ * Pure in-memory implementation of [SecurePreferencesStore] used in unit tests and Compose previews.
  */
 class InMemorySecurePreferencesStore(
     initialConsentGranted: Boolean = false,
     initialGeminiApiKey: String? = null,
-    initialWhat3wordsApiKey: String? = null
+    initialWhat3wordsApiKey: String? = null,
+    initialEdgeBaseUrl: String? = null,
+    initialEdgeApiKey: String? = null
 ) : SecurePreferencesStore {
 
     private val _consentGranted = MutableStateFlow(initialConsentGranted)
@@ -70,6 +64,12 @@ class InMemorySecurePreferencesStore(
 
     private val _what3wordsApiKey = MutableStateFlow(initialWhat3wordsApiKey)
     override val what3wordsApiKeyFlow: Flow<String?> = _what3wordsApiKey.asStateFlow()
+
+    private val _edgeBaseUrl = MutableStateFlow(initialEdgeBaseUrl)
+    override val edgeBaseUrlFlow: Flow<String?> = _edgeBaseUrl.asStateFlow()
+
+    private val _edgeApiKey = MutableStateFlow(initialEdgeApiKey)
+    override val edgeApiKeyFlow: Flow<String?> = _edgeApiKey.asStateFlow()
 
     override suspend fun setConsentGranted(granted: Boolean) {
         _consentGranted.value = granted
@@ -83,9 +83,19 @@ class InMemorySecurePreferencesStore(
         _what3wordsApiKey.value = apiKey?.takeIf { it.isNotBlank() }
     }
 
+    override suspend fun setEdgeBaseUrl(baseUrl: String?) {
+        _edgeBaseUrl.value = baseUrl?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    override suspend fun setEdgeApiKey(apiKey: String?) {
+        _edgeApiKey.value = apiKey?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     override suspend fun clear() {
         _consentGranted.value = false
         _geminiApiKey.value = null
         _what3wordsApiKey.value = null
+        _edgeBaseUrl.value = null
+        _edgeApiKey.value = null
     }
 }

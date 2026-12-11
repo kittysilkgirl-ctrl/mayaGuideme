@@ -8,7 +8,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,35 +28,52 @@ import maya.ui.base.FormFactorPreviews
 
 @Composable
 fun ByokApiKeysDialog(
-    initialGeminiApiKey: String? = null,
-    initialWhat3wordsApiKey: String? = null,
-    onSave: (geminiApiKey: String?, what3wordsApiKey: String?) -> Unit,
+    initialValues: ByokFormValues = ByokFormValues(),
+    onSave: (ByokFormValues) -> Unit,
     onSkip: () -> Unit
 ) {
-    var geminiKeyInput by rememberSaveable(initialGeminiApiKey) {
-        mutableStateOf(initialGeminiApiKey.orEmpty())
+    var geminiKeyInput by rememberSaveable(initialValues.geminiApiKey) {
+        mutableStateOf(initialValues.geminiApiKey.orEmpty())
     }
-    var what3wordsKeyInput by rememberSaveable(initialWhat3wordsApiKey) {
-        mutableStateOf(initialWhat3wordsApiKey.orEmpty())
+    var what3wordsKeyInput by rememberSaveable(initialValues.what3wordsApiKey) {
+        mutableStateOf(initialValues.what3wordsApiKey.orEmpty())
+    }
+    var edgeBaseUrlInput by rememberSaveable(initialValues.edgeBaseUrl) {
+        mutableStateOf(initialValues.edgeBaseUrl.orEmpty())
+    }
+    var edgeApiKeyInput by rememberSaveable(initialValues.edgeApiKey) {
+        mutableStateOf(initialValues.edgeApiKey.orEmpty())
     }
 
     AlertDialog(
         onDismissRequest = onSkip,
-        title = { Text(text = "Optional API Keys") },
+        title = { Text(text = "Endpoint & Optional API Keys") },
         text = {
             ByokApiKeysFormContent(
-                geminiKeyInput = geminiKeyInput,
-                onGeminiKeyChange = { geminiKeyInput = it },
-                what3wordsKeyInput = what3wordsKeyInput,
-                onWhat3wordsKeyChange = { what3wordsKeyInput = it }
+                values = ByokFormValues(
+                    geminiApiKey = geminiKeyInput,
+                    what3wordsApiKey = what3wordsKeyInput,
+                    edgeBaseUrl = edgeBaseUrlInput,
+                    edgeApiKey = edgeApiKeyInput
+                ),
+                onChange = { updated ->
+                    geminiKeyInput = updated.geminiApiKey.orEmpty()
+                    what3wordsKeyInput = updated.what3wordsApiKey.orEmpty()
+                    edgeBaseUrlInput = updated.edgeBaseUrl.orEmpty()
+                    edgeApiKeyInput = updated.edgeApiKey.orEmpty()
+                }
             )
         },
         confirmButton = {
             Button(
                 onClick = {
                     onSave(
-                        geminiKeyInput.trim().ifEmpty { null },
-                        what3wordsKeyInput.trim().ifEmpty { null }
+                        ByokFormValues(
+                            geminiApiKey = geminiKeyInput.trim().ifEmpty { null },
+                            what3wordsApiKey = what3wordsKeyInput.trim().ifEmpty { null },
+                            edgeBaseUrl = edgeBaseUrlInput.trim().ifEmpty { null },
+                            edgeApiKey = edgeApiKeyInput.trim().ifEmpty { null }
+                        )
                     )
                 }
             ) {
@@ -74,10 +90,8 @@ fun ByokApiKeysDialog(
 
 @Composable
 private fun ByokApiKeysFormContent(
-    geminiKeyInput: String,
-    onGeminiKeyChange: (String) -> Unit,
-    what3wordsKeyInput: String,
-    onWhat3wordsKeyChange: (String) -> Unit
+    values: ByokFormValues,
+    onChange: (ByokFormValues) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -86,27 +100,65 @@ private fun ByokApiKeysFormContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Both keys are optional and encrypted on your device. " +
-                "Leave Gemini blank to use the built-in free tier, or leave " +
-                "what3words blank to keep three-word addresses disabled."
+            text = "All values are encrypted at rest on your device. " +
+                "Leave Spatial Edge fields blank to use the built-in Cloud Run service."
         )
 
-        ApiKeyInputField(
-            value = geminiKeyInput,
-            onValueChange = onGeminiKeyChange,
-            label = "Gemini API Key (Optional)",
-            supportingText = "Uses your own quota instead of the shared free limit",
+        PlainUrlInputField(
+            value = values.edgeBaseUrl.orEmpty(),
+            onValueChange = { onChange(values.copy(edgeBaseUrl = it)) },
+            label = "Spatial Edge Base URL (Optional Override)",
+            supportingText = "Overrides BuildConfig.MAYA_EDGE_BASE_URL when set",
             imeAction = ImeAction.Next
         )
 
         ApiKeyInputField(
-            value = what3wordsKeyInput,
-            onValueChange = onWhat3wordsKeyChange,
+            value = values.edgeApiKey.orEmpty(),
+            onValueChange = { onChange(values.copy(edgeApiKey = it)) },
+            label = "Spatial Edge Bearer Key (Optional Override)",
+            supportingText = "Overrides BuildConfig.MAYA_EDGE_API_KEY when set",
+            imeAction = ImeAction.Next
+        )
+
+        ApiKeyInputField(
+            value = values.geminiApiKey.orEmpty(),
+            onValueChange = { onChange(values.copy(geminiApiKey = it)) },
+            label = "Gemini / Vertex AI Key (Optional)",
+            supportingText = "Supports Vertex AI (AQ.) and AI Studio (AIza) keys",
+            imeAction = ImeAction.Next
+        )
+
+        ApiKeyInputField(
+            value = values.what3wordsApiKey.orEmpty(),
+            onValueChange = { onChange(values.copy(what3wordsApiKey = it)) },
             label = "what3words API Key (Optional)",
             supportingText = "Enables ///word.word.word display when configured",
             imeAction = ImeAction.Done
         )
     }
+}
+
+@Composable
+private fun PlainUrlInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    supportingText: String,
+    imeAction: ImeAction
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(label) },
+        supportingText = { Text(supportingText) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Uri,
+            autoCorrectEnabled = false,
+            imeAction = imeAction
+        )
+    )
 }
 
 @Composable
@@ -148,12 +200,11 @@ private fun ApiKeyInputField(
 @FormFactorPreviews
 @Composable
 private fun ByokApiKeysDialogPreview() {
-    MaterialTheme {
+    maya.ui.theme.MayaTheme {
         Surface {
             ByokApiKeysDialog(
-                initialGeminiApiKey = "",
-                initialWhat3wordsApiKey = "",
-                onSave = { _, _ -> },
+                initialValues = ByokFormValues(),
+                onSave = {},
                 onSkip = {}
             )
         }

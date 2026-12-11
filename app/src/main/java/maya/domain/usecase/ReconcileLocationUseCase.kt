@@ -1,0 +1,277 @@
+package maya.domain.usecase
+
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import maya.domain.location.CellularTelemetryProvider
+import maya.domain.location.LocationProvider
+import maya.domain.location.NetworkConnectivityProvider
+import maya.domain.logging.GuidanceDiagnosticsLogger
+import maya.domain.logging.NoOpGuidanceDiagnosticsLogger
+import maya.domain.model.CompassAccuracy
+import maya.domain.model.CompassHeading
+import maya.domain.model.GpsFix
+import maya.domain.model.GuidanceError
+import maya.domain.model.GuidanceResult
+import maya.domain.model.ResolutionSource
+import maya.domain.model.ResolvedLocation
+import maya.domain.model.TelemetryValidators
+import maya.domain.reconcile.LocationSource
+import maya.domain.reconcile.NavigationTargetPoint
+import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.SpatialReconciliationRepository
+import maya.domain.reconcile.SpatialSnapshot
+
+/**
+ * Input bundle for [ReconcileLocationUseCase.execute] keeping parameter count compact and explicit.
+ */
+data class ReconcileInput(
+    val consentGranted: Boolean,
+    val imageBase64: String? = null,
+    val orientation: CompassHeading = CompassHeading(0f, CompassAccuracy.MEDIUM),
+    val navigationTarget: NavigationTargetPoint? = null,
+    val latestMotionProvider: () -> MotionSample? = { null },
+    val onLocalGpsReady: (ResolvedLocation) -> Unit = {}
+)
+
+/**
+ * Live motion sample read when the hosted response arrives for dead-reckoning delta compensation.
+ */
+data class MotionSample(
+    val speedMps: Float?,
+    val headingDegrees: Float?
+)
+
+/**
+ * Orchestrates hosted `maya-spatial-edge` reconciliation (both no-photo and CameraX with-photo),
+ * applies dead-reckoning delta compensation over round-trip latency, and guarantees safe
+ * `RAW_GPS_FALLBACK` using the latest local GPS fix on offline, timeout, non-2xx, or server fallback.
+ */
+class ReconcileLocationUseCase(
+    private val repository: SpatialReconciliationRepository,
+    private val locationProvider: LocationProvider,
+    private val cellularProvider: CellularTelemetryProvider,
+    private val networkProvider: NetworkConnectivityProvider,
+    private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
+    val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger
+) {
+
+    /**
+     * Executes spatial reconciliation behind the mandatory consent gate.
+     * Returns [GuidanceResult.Failure] only when consent is missing or local GPS hardware itself
+     * cannot produce any valid coordinate; upstream/network failures always degrade cleanly to
+     * [LocationSource.RAW_GPS_FALLBACK].
+     *
+     * Verified by:
+     * - ReconcileLocationUseCaseTest.`no-photo snapshot reconciles hosted fix and comparable waypoints`
+     * - ReconcileLocationUseCaseTest.`applies dead-reckoning delta compensation from capture_epoch_ms`
+     * - ReconcileLocationUseCaseTest.`network or HTTP failure degrades cleanly to RAW_GPS_FALLBACK`
+     * - ReconcileLocationUseCaseTest.`server fallback_to_raw_gps uses latest local GPS fix`
+     */
+    suspend fun execute(input: ReconcileInput): GuidanceResult<ReconciledFix> = when {
+        !input.consentGranted -> {
+            diagnosticsLogger.logFailure("reconcile_consent", GuidanceError.ConsentRequired)
+            GuidanceResult.Failure(GuidanceError.ConsentRequired)
+        }
+        !locationProvider.isLocationEnabled() -> {
+            diagnosticsLogger.logFailure("reconcile_gps_service", GuidanceError.GpsDisabled)
+            GuidanceResult.Failure(GuidanceError.GpsDisabled)
+        }
+        else -> collectAndReconcile(input)
+    }
+
+    private suspend fun collectAndReconcile(
+        input: ReconcileInput
+    ): GuidanceResult<ReconciledFix> = coroutineScope {
+        val gpsDeferred = async { locationProvider.getCurrentFix() }
+        val cellDeferred = async { cellularProvider.collectCellularTelemetry() }
+
+        when (val rawGps = gpsDeferred.await()) {
+            is GuidanceResult.Failure -> {
+                cellDeferred.cancel()
+                diagnosticsLogger.logFailure("reconcile_gps_fix", rawGps.error)
+                rawGps
+            }
+            is GuidanceResult.Success -> {
+                when (val validGps = TelemetryValidators.validateGpsFix(rawGps.value)) {
+                    is GuidanceResult.Failure -> {
+                        cellDeferred.cancel()
+                        diagnosticsLogger.logFailure("reconcile_gps_validate", validGps.error)
+                        validGps
+                    }
+                    is GuidanceResult.Success -> dispatchSnapshot(
+                        initialFix = validGps.value,
+                        signalDbm = cellDeferred.await()?.servingCell?.signalDbm,
+                        input = input
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun dispatchSnapshot(
+        initialFix: GpsFix,
+        signalDbm: Int?,
+        input: ReconcileInput
+    ): GuidanceResult<ReconciledFix> {
+        input.onLocalGpsReady(initialFix.toAnchoredResolvedLocation())
+
+        if (!networkProvider.isOnline()) {
+            diagnosticsLogger.logStage("reconcile_offline", "using_raw_gps_fallback")
+            return GuidanceResult.Success(buildRawGpsFallback(initialFix, input.navigationTarget))
+        }
+
+        val captureTs = clockEpochMs()
+        val snapshot = SpatialSnapshot(
+            captureEpochMs = captureTs,
+            image768HighpassBase64 = input.imageBase64?.trim()?.takeIf { it.isNotEmpty() },
+            gpsRaw = initialFix,
+            azimuthDeg = TelemetryValidators.normalizeAzimuth(input.orientation.azimuthDegrees) ?: 0f,
+            pitchDeg = input.orientation.pitchDegrees,
+            rollDeg = input.orientation.rollDegrees,
+            transportType = networkProvider.currentTransportType(),
+            signalStrengthDbm = signalDbm,
+            navigationTarget = input.navigationTarget
+        )
+
+        val repoOutcome = repository.reconcile(snapshot)
+        return repoOutcome.fold(
+            onSuccess = { remoteFix ->
+                GuidanceResult.Success(resolveFinalFix(remoteFix, snapshot, input))
+            },
+            onFailure = { error ->
+                diagnosticsLogger.logStage(
+                    "reconcile_remote_failed",
+                    "fallback=RAW_GPS_FALLBACK reason=${error::class.simpleName}"
+                )
+                val latestFix = latestValidatedLocalFixOr(initialFix)
+                GuidanceResult.Success(buildRawGpsFallback(latestFix, input.navigationTarget))
+            }
+        )
+    }
+
+    private suspend fun resolveFinalFix(
+        remoteFix: ReconciledFix,
+        snapshot: SpatialSnapshot,
+        input: ReconcileInput
+    ): ReconciledFix = if (remoteFix.locationSource == LocationSource.RAW_GPS_FALLBACK) {
+        val latestFix = latestValidatedLocalFixOr(snapshot.gpsRaw)
+        buildRawGpsFallback(
+            fix = latestFix,
+            target = input.navigationTarget,
+            waypoints = remoteFix.comparableWaypoints,
+            confidence = remoteFix.confidenceScore
+        )
+    } else {
+        applyDeadReckoning(remoteFix, snapshot, input.latestMotionProvider())
+    }
+
+    private suspend fun latestValidatedLocalFixOr(fallback: GpsFix): GpsFix {
+        val fresh = locationProvider.getCurrentFix()
+        val validated = (fresh as? GuidanceResult.Success)?.let {
+            TelemetryValidators.validateGpsFix(it.value)
+        }
+        return (validated as? GuidanceResult.Success)?.value ?: fallback
+    }
+
+    private fun applyDeadReckoning(
+        remoteFix: ReconciledFix,
+        snapshot: SpatialSnapshot,
+        latestMotion: MotionSample?
+    ): ReconciledFix {
+        val elapsedMs = (clockEpochMs() - snapshot.captureEpochMs).coerceIn(0L, MAX_DR_WINDOW_MS)
+        val speedMps = (latestMotion?.speedMps ?: snapshot.gpsRaw.speedMps ?: 0f)
+            .takeIf { it.isFinite() && it >= MIN_MOVING_SPEED_MPS }
+            ?.coerceAtMost(MAX_WALK_SPEED_MPS)
+
+        val headingDeg = latestMotion?.headingDegrees
+            ?: snapshot.gpsRaw.bearingDeg
+            ?: snapshot.azimuthDeg
+        val normalizedHeading = TelemetryValidators.normalizeAzimuth(headingDeg)
+
+        return if (elapsedMs == 0L || speedMps == null || normalizedHeading == null) {
+            remoteFix
+        } else {
+            val distanceM = speedMps.toDouble() * (elapsedMs.toDouble() / MS_PER_SECOND)
+            val headingRad = Math.toRadians(normalizedHeading.toDouble())
+            val latRad = Math.toRadians(remoteFix.latitude)
+            val deltaLatDeg = Math.toDegrees((distanceM * cos(headingRad)) / EARTH_RADIUS_M)
+            val cosLat = cos(latRad).coerceAtLeast(MIN_COS_LAT)
+            val deltaLonDeg = Math.toDegrees((distanceM * sin(headingRad)) / (EARTH_RADIUS_M * cosLat))
+
+            val newLat = (remoteFix.latitude + deltaLatDeg).coerceIn(MIN_LAT, MAX_LAT)
+            val newLon = (remoteFix.longitude + deltaLonDeg).coerceIn(MIN_LON, MAX_LON)
+            remoteFix.copy(latitude = newLat, longitude = newLon)
+        }
+    }
+
+    private fun buildRawGpsFallback(
+        fix: GpsFix,
+        target: NavigationTargetPoint?,
+        waypoints: List<maya.domain.reconcile.ComparableWaypoint> = emptyList(),
+        confidence: Float = FALLBACK_CONFIDENCE
+    ): ReconciledFix {
+        val vector = target?.let { computeTargetVector(fix.latitude, fix.longitude, it) }
+        return ReconciledFix(
+            latitude = fix.latitude,
+            longitude = fix.longitude,
+            accuracyMeters = fix.horizontalAccuracyM,
+            confidenceScore = confidence,
+            locationSource = LocationSource.RAW_GPS_FALLBACK,
+            comparableWaypoints = waypoints,
+            headingToDestinationDeg = vector?.first,
+            distanceToDestinationMeters = vector?.second
+        )
+    }
+
+    private companion object {
+        const val MS_PER_SECOND = 1_000.0
+        const val MAX_DR_WINDOW_MS = 20_000L
+        const val MIN_MOVING_SPEED_MPS = 0.2f
+        const val MAX_WALK_SPEED_MPS = 8.0f
+        const val MIN_COS_LAT = 1e-6
+        const val MIN_LAT = -90.0
+        const val MAX_LAT = 90.0
+        const val MIN_LON = -180.0
+        const val MAX_LON = 180.0
+        const val FALLBACK_CONFIDENCE = 0.3f
+    }
+}
+
+private const val EARTH_RADIUS_M = 6_371_000.0
+private const val FULL_CIRCLE_DEG = 360.0
+private const val HALF_DIVISOR = 2.0
+
+private fun GpsFix.toAnchoredResolvedLocation(): ResolvedLocation = ResolvedLocation(
+    latitude = latitude,
+    longitude = longitude,
+    confidenceMeters = horizontalAccuracyM.toDouble(),
+    latLonDisplay = TelemetryValidators.formatLatLon(latitude, longitude),
+    streetAddress = null,
+    what3words = null,
+    resolutionSource = ResolutionSource.GPS_ANCHORED
+)
+
+private fun computeTargetVector(
+    originLat: Double,
+    originLon: Double,
+    target: NavigationTargetPoint
+): Pair<Float, Float> {
+    val phi1 = Math.toRadians(originLat)
+    val phi2 = Math.toRadians(target.latitude)
+    val dPhi = Math.toRadians(target.latitude - originLat)
+    val dLambda = Math.toRadians(target.longitude - originLon)
+
+    val sinPhi = sin(dPhi / HALF_DIVISOR)
+    val sinLambda = sin(dLambda / HALF_DIVISOR)
+    val a = (sinPhi * sinPhi + cos(phi1) * cos(phi2) * sinLambda * sinLambda).coerceIn(0.0, 1.0)
+    val distM = HALF_DIVISOR * EARTH_RADIUS_M * atan2(sqrt(a), sqrt(1.0 - a))
+
+    val y = sin(dLambda) * cos(phi2)
+    val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLambda)
+    val bearingDeg = ((Math.toDegrees(atan2(y, x)) + FULL_CIRCLE_DEG) % FULL_CIRCLE_DEG)
+    return bearingDeg.toFloat() to distM.toFloat()
+}

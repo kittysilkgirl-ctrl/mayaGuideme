@@ -1,19 +1,16 @@
 package maya.core.storage
+
 import android.content.Context
-import android.util.Base64
+import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.google.crypto.tink.Aead
-import com.google.crypto.tink.KeyTemplates
-import com.google.crypto.tink.RegistryConfiguration
-import com.google.crypto.tink.aead.AeadConfig
-import com.google.crypto.tink.integration.android.AndroidKeysetManager
 import java.io.IOException
 import java.security.GeneralSecurityException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -22,11 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 private const val DATASTORE_NAME = "maya_secure_prefs"
-private const val TINK_KEYSET_NAME = "maya_aead_keyset"
-private const val TINK_PREF_FILE = "maya_tink_keyset_prefs"
-private const val MASTER_KEY_URI = "android-keystore://maya_master_key"
 
-// Process-wide singleton DataStore delegate; creates files/datastore/maya_secure_prefs.preferences_pb
 private val Context.mayaSecureDataStore by preferencesDataStore(
     name = DATASTORE_NAME,
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
@@ -38,136 +31,135 @@ private val Context.mayaSecureDataStore by preferencesDataStore(
  *
  * File names match `res/xml/backup_rules.xml` and `res/xml/data_extraction_rules.xml`
  * so encrypted state is never restored onto a device with a different Keystore key.
+ * Decryption failures are recovered surgically per key without wiping unrelated secrets or consent.
  */
-class TinkDataStorePreferencesStore(
-    context: Context
+class TinkDataStorePreferencesStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val cipher: ValueCipher,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : SecurePreferencesStore {
 
-    private val appContext = context.applicationContext
-    private val dataStore = appContext.mayaSecureDataStore
+    constructor(context: Context) : this(
+        dataStore = context.applicationContext.mayaSecureDataStore,
+        cipher = TinkKeystoreCipher(context.applicationContext),
+        ioDispatcher = Dispatchers.IO
+    )
 
-    // Lazy (synchronized by default) so Keystore binder IPC never runs on the UI thread
-    private val aead: Aead by lazy { buildOrRecoverAead() }
+    override val consentGrantedFlow: Flow<Boolean> = observeEncryptedKey(KEY_CONSENT_GRANTED)
+        .map { it == "true" }
 
-    override val consentGrantedFlow: Flow<Boolean> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
-        .map { prefs ->
-            decryptOrReset(prefs[KEY_CONSENT_GRANTED], KEY_CONSENT_GRANTED.name) == "true"
-        }
-        .flowOn(Dispatchers.IO)
+    override val geminiApiKeyFlow: Flow<String?> = observeEncryptedKey(KEY_GEMINI_API_KEY)
 
-    override suspend fun clear() {
-        withContext(Dispatchers.IO) {
-            dataStore.edit { it.clear() }
-        }
-    }
-    override val geminiApiKeyFlow: Flow<String?> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
-        .map { prefs ->
-            decryptOrReset(prefs[KEY_GEMINI_API_KEY], KEY_GEMINI_API_KEY.name)
-        }
-        .flowOn(Dispatchers.IO)
+    override val what3wordsApiKeyFlow: Flow<String?> = observeEncryptedKey(KEY_WHAT3WORDS_API_KEY)
 
-    override val what3wordsApiKeyFlow: Flow<String?> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
-        .map { prefs ->
-            decryptOrReset(prefs[KEY_WHAT3WORDS_API_KEY], KEY_WHAT3WORDS_API_KEY.name)
-        }
-        .flowOn(Dispatchers.IO)
+    override val edgeBaseUrlFlow: Flow<String?> = observeEncryptedKey(KEY_EDGE_BASE_URL)
 
+    override val edgeApiKeyFlow: Flow<String?> = observeEncryptedKey(KEY_EDGE_API_KEY)
+
+    /**
+     * Encrypts and persists the mandatory telemetry consent flag on [ioDispatcher].
+     *
+     * Verified by:
+     * - TinkDataStorePreferencesStoreTest.`round trip persists consent and optional BYOK keys encrypted at rest`
+     * - TinkDataStorePreferencesStoreTest.`clear wipes consent and all optional BYOK keys`
+     */
     override suspend fun setConsentGranted(granted: Boolean) {
-        withContext(Dispatchers.IO) {
-            val encrypted = encryptValue(granted.toString(), KEY_CONSENT_GRANTED.name)
+        withContext(ioDispatcher) {
+            val encrypted = cipher.encrypt(granted.toString(), KEY_CONSENT_GRANTED.name)
             dataStore.edit { prefs ->
                 prefs[KEY_CONSENT_GRANTED] = encrypted
             }
         }
     }
 
+    /**
+     * Encrypts and persists the optional Gemini API key, or removes the entry when blank/null.
+     *
+     * Verified by:
+     * - TinkDataStorePreferencesStoreTest.`round trip persists consent and optional BYOK keys encrypted at rest`
+     */
     override suspend fun setGeminiApiKey(apiKey: String?) {
         writeOptionalSecret(KEY_GEMINI_API_KEY, apiKey)
     }
 
+    /**
+     * Encrypts and persists the optional what3words API key, or removes the entry when blank/null.
+     *
+     * Verified by:
+     * - TinkDataStorePreferencesStoreTest.`round trip persists consent and optional BYOK keys encrypted at rest`
+     */
     override suspend fun setWhat3wordsApiKey(apiKey: String?) {
         writeOptionalSecret(KEY_WHAT3WORDS_API_KEY, apiKey)
     }
+
+    /**
+     * Encrypts and persists an optional runtime override for the `maya-spatial-edge` base URL.
+     *
+     * Verified by:
+     * - TinkDataStorePreferencesStoreTest.`round trip persists consent and optional BYOK keys encrypted at rest`
+     */
+    override suspend fun setEdgeBaseUrl(baseUrl: String?) {
+        writeOptionalSecret(KEY_EDGE_BASE_URL, baseUrl)
+    }
+
+    /**
+     * Encrypts and persists an optional runtime override for the `maya-spatial-edge` Bearer API key.
+     *
+     * Verified by:
+     * - TinkDataStorePreferencesStoreTest.`round trip persists consent and optional BYOK keys encrypted at rest`
+     */
+    override suspend fun setEdgeApiKey(apiKey: String?) {
+        writeOptionalSecret(KEY_EDGE_API_KEY, apiKey)
+    }
+
+    /**
+     * Clears all stored consent and encrypted secret entries from DataStore on [ioDispatcher].
+     *
+     * Verified by:
+     * - TinkDataStorePreferencesStoreTest.`clear wipes consent and all optional BYOK keys`
+     */
+    override suspend fun clear() {
+        withContext(ioDispatcher) {
+            dataStore.edit { it.clear() }
+        }
+    }
+
+    private fun observeEncryptedKey(key: Preferences.Key<String>): Flow<String?> = dataStore.data
+        .catch { exception ->
+            if (exception is IOException) emit(emptyPreferences()) else throw exception
+        }
+        .map { prefs ->
+            decryptOrRemoveKey(key, prefs[key])
+        }
+        .flowOn(ioDispatcher)
 
     private suspend fun writeOptionalSecret(
         key: Preferences.Key<String>,
         value: String?
     ) {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val normalized = value?.trim()?.takeIf { it.isNotEmpty() }
             if (normalized == null) {
                 dataStore.edit { prefs -> prefs.remove(key) }
             } else {
-                val encrypted = encryptValue(normalized, key.name)
+                val encrypted = cipher.encrypt(normalized, key.name)
                 dataStore.edit { prefs -> prefs[key] = encrypted }
             }
         }
     }
 
-    private fun buildOrRecoverAead(): Aead {
-        AeadConfig.register()
-        return try {
-            createKeysetHandle().getPrimitive(RegistryConfiguration.get(), Aead::class.java)
-        } catch (_: GeneralSecurityException) {
-            resetCorruptedKeyset()
-            createKeysetHandle().getPrimitive(RegistryConfiguration.get(), Aead::class.java)
-        } catch (_: IOException) {
-            resetCorruptedKeyset()
-            createKeysetHandle().getPrimitive(RegistryConfiguration.get(), Aead::class.java)
-        }
-    }
-
-    private fun createKeysetHandle() = AndroidKeysetManager.Builder()
-        .withSharedPref(appContext, TINK_KEYSET_NAME, TINK_PREF_FILE)
-        .withKeyTemplate(KeyTemplates.get("AES256_GCM"))
-        .withMasterKeyUri(MASTER_KEY_URI)
-        .build()
-        .keysetHandle
-
-    private fun resetCorruptedKeyset() {
-        appContext
-            .getSharedPreferences(TINK_PREF_FILE, Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .apply()
-    }
-
-
-    private fun encryptValue(plaintext: String, associatedData: String): String {
-        val ciphertext = aead.encrypt(
-            plaintext.toByteArray(Charsets.UTF_8),
-            associatedData.toByteArray(Charsets.UTF_8)
-        )
-        return Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-    }
-
-    private suspend fun decryptOrReset(
-        encodedCiphertext: String?,
-        associatedData: String
+    private suspend fun decryptOrRemoveKey(
+        key: Preferences.Key<String>,
+        encodedCiphertext: String?
     ): String? {
         if (encodedCiphertext.isNullOrEmpty()) return null
         return try {
-            val ciphertext = Base64.decode(encodedCiphertext, Base64.NO_WRAP)
-            val plaintextBytes = aead.decrypt(
-                ciphertext,
-                associatedData.toByteArray(Charsets.UTF_8)
-            )
-            String(plaintextBytes, Charsets.UTF_8)
+            cipher.decrypt(encodedCiphertext, key.name)
         } catch (_: GeneralSecurityException) {
-            // Covers AEADBadTagException after OS reset or Keystore drift: wipe cleanly so consent re-prompts
-            dataStore.edit { it.clear() }
+            dataStore.edit { prefs -> prefs.remove(key) }
             null
         } catch (_: IllegalArgumentException) {
-            dataStore.edit { it.clear() }
+            dataStore.edit { prefs -> prefs.remove(key) }
             null
         }
     }
@@ -176,5 +168,7 @@ class TinkDataStorePreferencesStore(
         val KEY_CONSENT_GRANTED = stringPreferencesKey("consent_granted_enc")
         val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key_enc")
         val KEY_WHAT3WORDS_API_KEY = stringPreferencesKey("what3words_api_key_enc")
+        val KEY_EDGE_BASE_URL = stringPreferencesKey("edge_base_url_enc")
+        val KEY_EDGE_API_KEY = stringPreferencesKey("edge_api_key_enc")
     }
 }

@@ -1,0 +1,292 @@
+package maya.data.reconcile
+
+import maya.data.json.JsonVal
+import maya.data.json.MinimalJson
+import maya.data.json.asArr
+import maya.data.json.asBoolean
+import maya.data.json.asDouble
+import maya.data.json.asString
+import maya.data.json.get
+import maya.domain.model.TelemetryValidators
+import maya.domain.reconcile.ComparableWaypoint
+import maya.domain.reconcile.LocationSource
+import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.SpatialSnapshot
+
+private const val MAX_COMPARABLE_WAYPOINTS = 5
+
+/**
+ * Wire DTO for `gps_raw` in `POST /v1/spatial/reconcile`.
+ */
+data class GpsRawDto(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyM: Float,
+    val altitudeM: Double?,
+    val speedMps: Float?
+)
+
+/**
+ * Wire DTO for `camera_orientation` in `POST /v1/spatial/reconcile`.
+ */
+data class CameraOrientationDto(
+    val azimuthDeg: Float,
+    val pitchDeg: Float,
+    val rollDeg: Float
+)
+
+/**
+ * Wire DTO for `network_link` in `POST /v1/spatial/reconcile`.
+ */
+data class NetworkLinkDto(
+    val transportType: String,
+    val signalStrengthDbm: Int?
+)
+
+/**
+ * Wire DTO for `navigation_target` in `POST /v1/spatial/reconcile`.
+ */
+data class NavigationTargetDto(
+    val latitude: Double,
+    val longitude: Double,
+    val label: String?
+)
+
+/**
+ * Request DTO matching `SpatialReconcileRequest` in the Shared API Contract.
+ */
+data class SpatialReconcileRequestDto(
+    val captureEpochMs: Long,
+    val image768HighpassBase64: String?,
+    val gpsRaw: GpsRawDto,
+    val cameraOrientation: CameraOrientationDto,
+    val networkLink: NetworkLinkDto,
+    val navigationTarget: NavigationTargetDto?
+)
+
+/**
+ * Wire DTO for `reconciled_location` in `SpatialReconcileResponse`.
+ */
+data class ReconciledLocationDto(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyM: Float
+)
+
+/**
+ * Wire DTO for an element of `comparable_waypoints` in `SpatialReconcileResponse`.
+ */
+data class ComparableWaypointDto(
+    val name: String,
+    val category: String,
+    val latitude: Double,
+    val longitude: Double,
+    val distanceM: Float,
+    val bearingDeg: Float
+)
+
+/**
+ * Response DTO matching `SpatialReconcileResponse` in the Shared API Contract.
+ */
+data class SpatialReconcileResponseDto(
+    val reconciledLocation: ReconciledLocationDto,
+    val confidenceScore: Float,
+    val fallbackToRawGps: Boolean,
+    val comparableWaypoints: List<ComparableWaypointDto>,
+    val headingToDestinationDeg: Float?,
+    val distanceToDestinationM: Float?
+)
+
+/**
+ * Pure domain-to-DTO mapper preserving `null` for [SpatialSnapshot.image768HighpassBase64]
+ * when triggered in no-photo mode.
+ *
+ * Verified by:
+ * - SpatialReconcileDtosTest.`no-photo snapshot serializes image_768_highpass_base64 as explicit JSON null`
+ */
+fun SpatialSnapshot.toDto(): SpatialReconcileRequestDto = SpatialReconcileRequestDto(
+    captureEpochMs = captureEpochMs,
+    image768HighpassBase64 = image768HighpassBase64,
+    gpsRaw = GpsRawDto(
+        latitude = gpsRaw.latitude,
+        longitude = gpsRaw.longitude,
+        accuracyM = gpsRaw.horizontalAccuracyM,
+        altitudeM = gpsRaw.altitudeM,
+        speedMps = gpsRaw.speedMps
+    ),
+    cameraOrientation = CameraOrientationDto(
+        azimuthDeg = azimuthDeg,
+        pitchDeg = pitchDeg,
+        rollDeg = rollDeg
+    ),
+    networkLink = NetworkLinkDto(
+        transportType = transportType,
+        signalStrengthDbm = signalStrengthDbm
+    ),
+    navigationTarget = navigationTarget?.let {
+        NavigationTargetDto(
+            latitude = it.latitude,
+            longitude = it.longitude,
+            label = it.label
+        )
+    }
+)
+
+/**
+ * Serializes [SpatialReconcileRequestDto] to compact JSON matching the Shared API Contract.
+ *
+ * Verified by:
+ * - SpatialReconcileDtosTest.`no-photo snapshot serializes image_768_highpass_base64 as explicit JSON null`
+ * - SpatialReconcileDtosTest.`with-photo snapshot serializes base64 image and navigation target`
+ */
+fun SpatialReconcileRequestDto.toJson(): String {
+    val tree = JsonVal.Obj(
+        mapOf(
+            "capture_epoch_ms" to JsonVal.Num(captureEpochMs.toString()),
+            "image_768_highpass_base64" to (image768HighpassBase64?.let(JsonVal::Str) ?: JsonVal.Null),
+            "gps_raw" to JsonVal.Obj(
+                mapOf(
+                    "latitude" to JsonVal.Num(gpsRaw.latitude.toString()),
+                    "longitude" to JsonVal.Num(gpsRaw.longitude.toString()),
+                    "accuracy_m" to JsonVal.Num(gpsRaw.accuracyM.toString()),
+                    "altitude_m" to (gpsRaw.altitudeM?.let { JsonVal.Num(it.toString()) } ?: JsonVal.Null),
+                    "speed_mps" to (gpsRaw.speedMps?.let { JsonVal.Num(it.toString()) } ?: JsonVal.Null)
+                )
+            ),
+            "camera_orientation" to JsonVal.Obj(
+                mapOf(
+                    "azimuth_deg" to JsonVal.Num(cameraOrientation.azimuthDeg.toString()),
+                    "pitch_deg" to JsonVal.Num(cameraOrientation.pitchDeg.toString()),
+                    "roll_deg" to JsonVal.Num(cameraOrientation.rollDeg.toString())
+                )
+            ),
+            "network_link" to JsonVal.Obj(
+                mapOf(
+                    "transport_type" to JsonVal.Str(networkLink.transportType),
+                    "signal_strength_dbm" to (
+                        networkLink.signalStrengthDbm?.let { JsonVal.Num(it.toString()) } ?: JsonVal.Null
+                        )
+                )
+            ),
+            "navigation_target" to serializeNavigationTarget(navigationTarget)
+        )
+    )
+    return MinimalJson.stringify(tree)
+}
+
+private fun serializeNavigationTarget(target: NavigationTargetDto?): JsonVal =
+    if (target == null) {
+        JsonVal.Null
+    } else {
+        JsonVal.Obj(
+            mapOf(
+                "latitude" to JsonVal.Num(target.latitude.toString()),
+                "longitude" to JsonVal.Num(target.longitude.toString()),
+                "label" to (target.label?.let(JsonVal::Str) ?: JsonVal.Null)
+            )
+        )
+    }
+
+/**
+ * Deserializes a JSON string from `POST /v1/spatial/reconcile` into [SpatialReconcileResponseDto],
+ * throwing [IllegalArgumentException] if required fields or coordinate bounds are malformed.
+ *
+ * Verified by:
+ * - SpatialReconcileDtosTest.`deserializes SpatialReconcileResponse and maps DTO to domain ReconciledFix`
+ */
+fun parseSpatialReconcileResponseDto(jsonText: String): SpatialReconcileResponseDto {
+    val root = MinimalJson.parse(jsonText)
+        ?: throw IllegalArgumentException("Malformed JSON in SpatialReconcileResponse")
+
+    val locObj = root["reconciled_location"]
+    val lat = locObj["latitude"].asDouble()
+    val lon = locObj["longitude"].asDouble()
+    val acc = locObj["accuracy_m"].asDouble()?.toFloat()
+    val confidence = root["confidence_score"].asDouble()?.toFloat()
+    val fallback = root["fallback_to_raw_gps"].asBoolean()
+
+    require(lat != null && lon != null && TelemetryValidators.areValidCoordinates(lat, lon)) {
+        "Invalid reconciled_location coordinates"
+    }
+    require(acc != null && acc >= 0f) {
+        "Invalid reconciled_location accuracy_m"
+    }
+    require(confidence != null && confidence in 0f..1f && fallback != null) {
+        "Invalid confidence_score or fallback_to_raw_gps"
+    }
+
+    val waypoints = root["comparable_waypoints"]
+        .asArr()
+        .orEmpty()
+        .mapNotNull(::parseWaypointDtoOrNull)
+        .take(MAX_COMPARABLE_WAYPOINTS)
+
+    return SpatialReconcileResponseDto(
+        reconciledLocation = ReconciledLocationDto(lat, lon, acc),
+        confidenceScore = confidence,
+        fallbackToRawGps = fallback,
+        comparableWaypoints = waypoints,
+        headingToDestinationDeg = root["heading_to_destination_deg"].asDouble()?.toFloat(),
+        distanceToDestinationM = root["distance_to_destination_m"].asDouble()?.toFloat()
+    )
+}
+
+private fun parseWaypointDtoOrNull(node: JsonVal): ComparableWaypointDto? {
+    val name = node["name"].asString()?.trim()?.takeIf { it.isNotEmpty() }
+    val category = node["category"].asString()?.trim()?.takeIf { it.isNotEmpty() }
+    val lat = node["latitude"].asDouble()
+    val lon = node["longitude"].asDouble()
+    val dist = node["distance_m"].asDouble()?.toFloat()?.takeIf { it >= 0f }
+    val bearing = node["bearing_deg"].asDouble()?.toFloat()
+
+    val coords = if (lat != null && lon != null && TelemetryValidators.areValidCoordinates(lat, lon)) {
+        lat to lon
+    } else {
+        null
+    }
+    val textPair = if (name != null && category != null) name to category else null
+    val metricPair = if (dist != null && bearing != null) dist to bearing else null
+
+    return if (coords != null && textPair != null && metricPair != null) {
+        ComparableWaypointDto(
+            name = textPair.first,
+            category = textPair.second,
+            latitude = coords.first,
+            longitude = coords.second,
+            distanceM = metricPair.first,
+            bearingDeg = TelemetryValidators.normalizeAzimuth(metricPair.second) ?: 0f
+        )
+    } else {
+        null
+    }
+}
+
+/**
+ * Pure DTO-to-Domain mapper converting [SpatialReconcileResponseDto] into [ReconciledFix].
+ *
+ * Verified by:
+ * - SpatialReconcileDtosTest.`deserializes SpatialReconcileResponse and maps DTO to domain ReconciledFix`
+ */
+fun SpatialReconcileResponseDto.toDomain(): ReconciledFix = ReconciledFix(
+    latitude = reconciledLocation.latitude,
+    longitude = reconciledLocation.longitude,
+    accuracyMeters = reconciledLocation.accuracyM,
+    confidenceScore = confidenceScore,
+    locationSource = if (fallbackToRawGps) {
+        LocationSource.RAW_GPS_FALLBACK
+    } else {
+        LocationSource.HOSTED_RECONCILED
+    },
+    comparableWaypoints = comparableWaypoints.take(MAX_COMPARABLE_WAYPOINTS).map { dto ->
+        ComparableWaypoint(
+            name = dto.name,
+            category = dto.category,
+            latitude = dto.latitude,
+            longitude = dto.longitude,
+            distanceMeters = dto.distanceM,
+            bearingDegrees = dto.bearingDeg
+        )
+    },
+    headingToDestinationDeg = headingToDestinationDeg,
+    distanceToDestinationMeters = distanceToDestinationM
+)

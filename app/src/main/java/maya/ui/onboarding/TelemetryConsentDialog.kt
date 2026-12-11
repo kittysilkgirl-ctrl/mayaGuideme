@@ -67,7 +67,7 @@ fun TelemetryConsentDialog(
 @FormFactorPreviews
 @Composable
 private fun TelemetryConsentDialogPreview() {
-    MaterialTheme {
+    maya.ui.theme.MayaTheme {
         Surface {
             TelemetryConsentDialog(
                 onAgree = {},

@@ -1,0 +1,239 @@
+package maya.domain.usecase
+
+import java.io.IOException
+import kotlinx.coroutines.runBlocking
+import maya.domain.location.CellularTelemetryProvider
+import maya.domain.location.LocationProvider
+import maya.domain.location.NetworkConnectivityProvider
+import maya.domain.model.CellularTelemetry
+import maya.domain.model.CompassAccuracy
+import maya.domain.model.CompassHeading
+import maya.domain.model.GpsFix
+import maya.domain.model.GuidanceResult
+import maya.domain.reconcile.ComparableWaypoint
+import maya.domain.reconcile.LocationSource
+import maya.domain.reconcile.NavigationTargetPoint
+import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.SpatialReconciliationRepository
+import maya.domain.reconcile.SpatialSnapshot
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Unit tests for [ReconcileLocationUseCase] covering no-photo reconciliation,
+ * dead-reckoning delta compensation, and automatic `RAW_GPS_FALLBACK`.
+ */
+class ReconcileLocationUseCaseTest {
+
+    @Test
+    fun `no-photo snapshot reconciles hosted fix and comparable waypoints`() = runBlocking {
+        var capturedSnapshot: SpatialSnapshot? = null
+        val waypoints = listOf(
+            ComparableWaypoint("Radcliffe Camera", "historic", 51.7534, -1.2540, 38f, 15f)
+        )
+        val repository = SpatialReconciliationRepository { snapshot ->
+            capturedSnapshot = snapshot
+            Result.success(
+                ReconciledFix(
+                    latitude = 51.7531,
+                    longitude = -1.2541,
+                    accuracyMeters = 4.2f,
+                    confidenceScore = 0.86f,
+                    locationSource = LocationSource.HOSTED_RECONCILED,
+                    comparableWaypoints = waypoints,
+                    headingToDestinationDeg = null,
+                    distanceToDestinationMeters = null
+                )
+            )
+        }
+
+        val useCase = createUseCase(repository = repository)
+        val result = useCase.execute(
+            ReconcileInput(
+                consentGranted = true,
+                imageBase64 = null,
+                orientation = CompassHeading(18f, CompassAccuracy.HIGH, pitchDegrees = -2f, rollDegrees = 1f)
+            )
+        )
+
+        assertTrue(result is GuidanceResult.Success)
+        val fix = (result as GuidanceResult.Success).value
+        assertNull(capturedSnapshot?.image768HighpassBase64)
+        assertEquals(LocationSource.HOSTED_RECONCILED, fix.locationSource)
+        assertEquals(0.86f, fix.confidenceScore, 1e-4f)
+        assertEquals(1, fix.comparableWaypoints.size)
+        assertEquals("Radcliffe Camera", fix.comparableWaypoints.first().name)
+    }
+
+    @Test
+    fun `applies dead-reckoning delta compensation from capture_epoch_ms`() = runBlocking {
+        var nowMs = 1_700_000_000_000L
+        val repository = SpatialReconciliationRepository {
+            // Simulate 3.0 seconds of round-trip latency before server response returns
+            nowMs += 3_000L
+            Result.success(
+                ReconciledFix(
+                    latitude = 51.500000,
+                    longitude = -0.120000,
+                    accuracyMeters = 5f,
+                    confidenceScore = 0.90f,
+                    locationSource = LocationSource.HOSTED_RECONCILED,
+                    comparableWaypoints = emptyList(),
+                    headingToDestinationDeg = null,
+                    distanceToDestinationMeters = null
+                )
+            )
+        }
+
+        val useCase = createUseCase(
+            repository = repository,
+            clockEpochMs = { nowMs }
+        )
+
+        // Walking due North (heading 0 deg) at 2.0 m/s for 3.0s => ~6.0m north (~+0.000054 deg latitude)
+        val result = useCase.execute(
+            ReconcileInput(
+                consentGranted = true,
+                imageBase64 = "dGVzdA==",
+                orientation = CompassHeading(0f, CompassAccuracy.HIGH),
+                latestMotionProvider = { MotionSample(speedMps = 2.0f, headingDegrees = 0f) }
+            )
+        )
+
+        val fix = (result as GuidanceResult.Success).value
+        assertEquals(LocationSource.HOSTED_RECONCILED, fix.locationSource)
+        assertTrue("Expected latitude to advance north via dead reckoning", fix.latitude > 51.500040)
+        assertEquals(-0.120000, fix.longitude, 1e-6)
+    }
+
+    @Test
+    fun `network or HTTP failure degrades cleanly to RAW_GPS_FALLBACK`() = runBlocking {
+        val failingRepository = SpatialReconciliationRepository {
+            Result.failure(IOException("HTTP 503 Service Unavailable"))
+        }
+        val latestLocalFix = GpsFix(51.7525, -1.2570, null, 9.5f, null, 50L, 1_700_000_002_000L, 1.0f)
+        var callCount = 0
+        val locationProvider = object : LocationProvider {
+            override fun isLocationEnabled(): Boolean = true
+            override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> {
+                callCount++
+                return if (callCount == 1) {
+                    GuidanceResult.Success(
+                        GpsFix(51.7520, -1.2577, null, 11f, null, 80L, 1_700_000_000_000L, 1.0f)
+                    )
+                } else {
+                    GuidanceResult.Success(latestLocalFix)
+                }
+            }
+        }
+
+        val useCase = createUseCase(
+            repository = failingRepository,
+            locationProvider = locationProvider
+        )
+        val result = useCase.execute(
+            ReconcileInput(
+                consentGranted = true,
+                imageBase64 = null,
+                navigationTarget = NavigationTargetPoint(51.7540, -1.2570, "Broad Street")
+            )
+        )
+
+        val fix = (result as GuidanceResult.Success).value
+        assertEquals(LocationSource.RAW_GPS_FALLBACK, fix.locationSource)
+        assertEquals(51.7525, fix.latitude, 1e-6)
+        assertEquals(-1.2570, fix.longitude, 1e-6)
+        assertTrue((fix.distanceToDestinationMeters ?: 0f) > 100f)
+    }
+
+    @Test
+    fun `offline connectivity skips remote call and emits RAW_GPS_FALLBACK`() = runBlocking {
+        var remoteCalled = false
+        val repository = SpatialReconciliationRepository {
+            remoteCalled = true
+            Result.failure(IOException("Should not be called"))
+        }
+        val useCase = createUseCase(
+            repository = repository,
+            isOnline = false
+        )
+
+        val result = useCase.execute(ReconcileInput(consentGranted = true, imageBase64 = null))
+
+        val fix = (result as GuidanceResult.Success).value
+        assertEquals(false, remoteCalled)
+        assertEquals(LocationSource.RAW_GPS_FALLBACK, fix.locationSource)
+        assertEquals(51.7520, fix.latitude, 1e-6)
+    }
+
+    @Test
+    fun `server fallback_to_raw_gps uses latest local GPS fix`() = runBlocking {
+        val repository = SpatialReconciliationRepository {
+            Result.success(
+                ReconciledFix(
+                    latitude = 51.7520,
+                    longitude = -1.2577,
+                    accuracyMeters = 12f,
+                    confidenceScore = 0.25f,
+                    locationSource = LocationSource.RAW_GPS_FALLBACK,
+                    comparableWaypoints = listOf(
+                        ComparableWaypoint("Carfax Tower", "historic", 51.7520, -1.2579, 18f, 270f)
+                    ),
+                    headingToDestinationDeg = null,
+                    distanceToDestinationMeters = null
+                )
+            )
+        }
+        val refreshedGps = GpsFix(51.7522, -1.2575, null, 7f, null, 40L, 1_700_000_001_000L)
+        var calls = 0
+        val useCase = createUseCase(
+            repository = repository,
+            locationProvider = object : LocationProvider {
+                override fun isLocationEnabled(): Boolean = true
+                override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> {
+                    calls++
+                    return if (calls == 1) {
+                        GuidanceResult.Success(
+                            GpsFix(51.7520, -1.2577, null, 12f, null, 90L, 1_700_000_000_000L)
+                        )
+                    } else {
+                        GuidanceResult.Success(refreshedGps)
+                    }
+                }
+            }
+        )
+
+        val result = useCase.execute(ReconcileInput(consentGranted = true))
+        val fix = (result as GuidanceResult.Success).value
+
+        assertEquals(LocationSource.RAW_GPS_FALLBACK, fix.locationSource)
+        assertEquals(51.7522, fix.latitude, 1e-6)
+        assertEquals(1, fix.comparableWaypoints.size)
+    }
+
+    private fun createUseCase(
+        repository: SpatialReconciliationRepository,
+        locationProvider: LocationProvider = object : LocationProvider {
+            override fun isLocationEnabled(): Boolean = true
+            override suspend fun getCurrentFix(maxAgeMs: Long, timeoutMs: Long): GuidanceResult<GpsFix> =
+                GuidanceResult.Success(
+                    GpsFix(51.7520, -1.2577, 62.0, 6f, 0f, 100L, 1_700_000_000_000L, 0f)
+                )
+        },
+        isOnline: Boolean = true,
+        clockEpochMs: () -> Long = { 1_700_000_000_000L }
+    ): ReconcileLocationUseCase = ReconcileLocationUseCase(
+        repository = repository,
+        locationProvider = locationProvider,
+        cellularProvider = object : CellularTelemetryProvider {
+            override suspend fun collectCellularTelemetry(timeoutMs: Long): CellularTelemetry? = null
+        },
+        networkProvider = object : NetworkConnectivityProvider {
+            override fun isOnline(): Boolean = isOnline
+            override fun currentTransportType(): String = if (isOnline) "WIFI" else "OFFLINE"
+        },
+        clockEpochMs = clockEpochMs
+    )
+}
