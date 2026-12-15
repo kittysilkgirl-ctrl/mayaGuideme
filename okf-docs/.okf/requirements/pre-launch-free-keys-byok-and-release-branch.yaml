@@ -1,0 +1,299 @@
+okf_version: "0.1"
+type: "requirement"
+id: "pre-launch-free-keys-byok-and-release-branch"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-15T22:28:00Z"
+
+feature:
+  name: "Pre-launch production key purge, shared free-tier keys, one-time-per-change 24h quota pop-ups, user BYOK overrides, and release branch isolation"
+  description: >
+    Ensure the shipped Maya Guide Me release APK contains zero developer
+    production or billing-linked secrets while operating out of the box via
+    server-side shared free-tier Gemini and what3words keys on
+    POST /v1/spatial/reconcile. Allow users to supply, update, or clear
+    personal BYOK keys encrypted in TinkDataStorePreferencesStore, degrade
+    independently per signal when quotas are exceeded, emit a calm 24-hour
+    resupply pop-up dialog strictly once per AVAILABLE -> EXHAUSTED channel
+    transition (persisted across app restarts and testable via an injected
+    QuotaClock), and lock free-tier release wiring on branch release/0.1.0.
+
+context:
+  application_state: "pre-launch-build-and-runtime"
+  role: "release engineer, application user, GuidanceViewModel, and maya-spatial-edge"
+
+scenarios:
+  - number: 1
+    id: "out-of-the-box-free-tier-reconcile-zero-apk-secrets"
+    name: "Release APK reconciles all 5 signals out of the box using server-side free keys and zero compiled-in secrets"
+    given:
+      - "The client is built from branch release/0.1.0 with BuildConfig.MAYA_EDGE_BASE_URL configured and zero MAYA_EDGE_API_KEY or provider keys compiled into the APK"
+      - "consentGranted == true, geminiApiKey == null, and what3wordsApiKey == null in SecurePreferencesStore"
+      - "An anonymous UUIDv4 installId exists in SecurePreferencesStore"
+      - "GEMINI_FREE_TIER_API_KEY and WHAT3WORDS_FREE_TIER_API_KEY are active on maya-spatial-edge"
+    when:
+      - "The user triggers a spatial location or routing request via SpatialEdgeApiService (POST /v1/spatial/reconcile)"
+    then:
+      - "The client sends headers X-Consent-Granted: true, X-Correlation-ID, and X-Maya-Install-Id, and omits Authorization, X-Gemini-Api-Key, and X-What3Words-Api-Key"
+      - "maya-spatial-edge returns HTTP 200 with resolved coordinates, street_address, what3words, and quota_status { gemini_exhausted: false, what3words_exhausted: false, exhausted_scope: null, what3words_error_reason: null, resupply_window_hours: 24 }"
+      - "Both GEMINI_SPATIAL and WHAT3WORDS quota latches are persisted as AVAILABLE"
+      - "activeQuotaWarningDialog in GuidanceUiState is null and all 5 signal indicators (GPS, IMU, OSM, VIS, W3W) are green"
+
+  - number: 2
+    id: "user-saves-personal-byok-keys-and-resets-channel-latch"
+    name: "Saving personal Gemini and/or what3words BYOK keys encrypts them locally, resets channel latches, and forwards BYOK headers"
+    given:
+      - "consentGranted == true in SecurePreferencesStore"
+      - "GEMINI_SPATIAL was previously in EXHAUSTED_NOTIFIED state for SHARED_FREE_TIER"
+    when:
+      - "The user saves non-blank personal Gemini key 'AIzaUserKey123' and what3words key 'w3wUserKey456' in ByokApiKeysDialog"
+      - "The user triggers a spatial location request"
+    then:
+      - "Both keys are trimmed and persisted as Tink AES256_GCM ciphertexts in TinkDataStorePreferencesStore"
+      - "Saving each key immediately resets that channel's QuotaWarningLatch back to AVAILABLE (exhaustedAtEpochMs = null)"
+      - "SpatialEdgeApiService attaches X-Gemini-Api-Key: AIzaUserKey123 and X-What3Words-Api-Key: w3wUserKey456 over HTTPS"
+      - "maya-spatial-edge uses the supplied user keys in memory without logging them and without decrementing the shared free-tier quota buckets"
+
+  - number: 3
+    id: "user-clears-personal-byok-key-surgical-delete-and-latch-reset"
+    name: "Clearing a saved personal BYOK key deletes only that key and re-arms the latch for shared free-tier evaluation"
+    given:
+      - "consentGranted == true, installId == '11111111-2222-4333-8444-555555555555', emergency contact is saved, and personal Gemini + what3words keys are stored"
+    when:
+      - "The user clears only the Gemini API key field (blank string) and presses 'Save'"
+    then:
+      - "geminiApiKeyFlow emits null while what3wordsApiKeyFlow, consentGrantedFlow, emergency contact, and installId remain unchanged"
+      - "The GEMINI_SPATIAL QuotaWarningLatch resets to AVAILABLE"
+      - "The next spatial request omits X-Gemini-Api-Key while still sending X-What3Words-Api-Key"
+
+  - number: 4
+    id: "what3words-shared-quota-exceeded-first-transition-pops-once"
+    name: "First AVAILABLE -> EXHAUSTED transition on shared what3words pops 24-hour warning once while keeping GPS, IMU, OSM, and VIS green"
+    type: "negative"
+    given:
+      - "what3wordsApiKey == null and QuotaWarningLatch(WHAT3WORDS) is AVAILABLE"
+      - "QuotaClock.nowEpochMs() returns T0 (1797373200000)"
+      - "Shared what3words hits its limit (upstream HTTP 429 or HTTP 402 QuotaExceeded)"
+    when:
+      - "The user triggers Request 1 and maya-spatial-edge returns HTTP 200 with what3words: null and quota_status { gemini_exhausted: false, what3words_exhausted: true, exhausted_scope: 'SHARED_FREE_TIER', what3words_error_reason: 'QUOTA_EXCEEDED', resupply_window_hours: 24 }"
+    then:
+      - "GPS, IMU, OSM, and VIS remain active and green, and the #E91E63 Canvas 'X' marker updates to the verified Gemini+OSM coordinates"
+      - "W3W methodology health transitions to AMBER and secondaryLocationReadout displays formatted latLonDisplay"
+      - "QuotaWarningLatch(WHAT3WORDS) persists as EXHAUSTED_NOTIFIED with scope SHARED_FREE_TIER and exhaustedAtEpochMs = T0"
+      - "GuidanceUiState.activeQuotaWarningDialog equals QuotaWarningDialogUiModel(channel = WHAT3WORDS, scope = SHARED_FREE_TIER, title = '3-word addresses paused for up to 24 hours', primaryActionLabel = 'Add Key in Settings', dismissActionLabel = 'OK')"
+
+  - number: 5
+    id: "what3words-shared-quota-exceeded-repeat-requests-and-restart-suppressed"
+    name: "Subsequent routing requests and app restarts within 24 hours suppress duplicate what3words pop-ups"
+    type: "negative"
+    given:
+      - "QuotaWarningLatch(WHAT3WORDS) is persisted as EXHAUSTED_NOTIFIED at T0 and the user tapped 'OK' (onQuotaWarningDismissed())"
+      - "QuotaClock.nowEpochMs() is T0 + 21600000 (6 hours, within the 24-hour window)"
+    when:
+      - "The user triggers Request 2, restarts GuidanceViewModel from SecurePreferencesStore, and triggers Request 3 while quota_status.what3words_exhausted remains true"
+    then:
+      - "GuidanceUiState.activeQuotaWarningDialog remains null across Request 2, app restart, and Request 3"
+      - "W3W remains amber with lat/lon readout while GPS, IMU, OSM, and VIS continue working normally"
+
+  - number: 6
+    id: "gemini-shared-quota-exceeded-first-transition-pops-once-and-anchors-gps"
+    name: "First AVAILABLE -> EXHAUSTED transition on shared Gemini pops 24-hour warning once and falls back to on-phone GPS + IMU + local BYOK w3w"
+    type: "negative"
+    given:
+      - "geminiApiKey == null and QuotaWarningLatch(GEMINI_SPATIAL) is AVAILABLE"
+      - "QuotaClock.nowEpochMs() returns T0"
+      - "Shared daily Gemini quota (PerDay RPD or server daily ceiling) is exhausted"
+    when:
+      - "The user triggers Request 1 and maya-spatial-edge returns HTTP 429 with error_code 'SHARED_QUOTA_EXHAUSTED', exhausted_service 'GEMINI_SPATIAL', exhausted_scope 'SHARED_FREE_TIER', retryable false, and resupply_window_hours 24"
+    then:
+      - "isLoading becomes false, UI interaction lock clears, and any 100.dp capture thumbnail is cleared"
+      - "resolvedLocation falls back immediately to the verified on-phone GpsFix (ResolutionSource.GPS_ANCHORED) so the #E91E63 'X' marker is placed without a blank map"
+      - "GPS and IMU remain green; VIS and cloud OSM indicators transition to amber"
+      - "If a personal what3wordsApiKey is present locally, on-device HttpWhat3WordsResolver resolves ///word.word.word (W3W green); otherwise secondary readout shows latLonDisplay"
+      - "QuotaWarningLatch(GEMINI_SPATIAL) persists as EXHAUSTED_NOTIFIED at T0"
+      - "GuidanceUiState.activeQuotaWarningDialog equals QuotaWarningDialogUiModel(channel = GEMINI_SPATIAL, scope = SHARED_FREE_TIER, title = 'Cloud landmark checks paused for up to 24 hours', helpUrl = 'https://aistudio.google.com/apikey', primaryActionLabel = 'Add Key in Settings', dismissActionLabel = 'OK')"
+
+  - number: 7
+    id: "gemini-shared-quota-exceeded-repeat-requests-suppressed"
+    name: "Subsequent routing requests while shared Gemini remains exceeded do not re-pop the modal warning"
+    type: "negative"
+    given:
+      - "QuotaWarningLatch(GEMINI_SPATIAL) is EXHAUSTED_NOTIFIED at T0 and the first pop-up was dismissed"
+      - "QuotaClock.nowEpochMs() is T0 + 7200000 (2 hours)"
+    when:
+      - "The user triggers Requests 2 and 3 and both return HTTP 429 SHARED_QUOTA_EXHAUSTED for GEMINI_SPATIAL"
+    then:
+      - "GuidanceUiState.activeQuotaWarningDialog remains null"
+      - "On-phone GPS anchor and live IMU compass update silently with VIS and OSM indicators amber"
+
+  - number: 8
+    id: "independent-per-channel-fifo-warning-queue"
+    name: "Independent channel transitions each fire once via FIFO dialog queue without clobbering or repeating"
+    type: "negative"
+    given:
+      - "Both WHAT3WORDS and GEMINI_SPATIAL start in AVAILABLE state"
+    when:
+      - "Request 1 exhausts WHAT3WORDS (pop-up A shown), and before or after dismissing pop-up A, Request 2 exhausts GEMINI_SPATIAL"
+    then:
+      - "WHAT3WORDS warning is shown once and GEMINI_SPATIAL warning is shown once in FIFO order (dismissing the active dialog reveals the next queued channel dialog if pending)"
+      - "Request 3 failing while both latches are EXHAUSTED_NOTIFIED enqueues zero dialogs"
+
+  - number: 9
+    id: "channel-recovery-or-24h-clock-expiry-rearms-latch"
+    name: "Successful response after resupply OR 24-hour clock expiry re-arms the one-time warning latch"
+    type: "negative"
+    given:
+      - "QuotaWarningLatch(GEMINI_SPATIAL) is EXHAUSTED_NOTIFIED at T0 and activeQuotaWarningDialog is null"
+    when:
+      - "Either (a) a subsequent request returns HTTP 200 with gemini_exhausted == false, OR (b) QuotaClock.nowEpochMs() advances to T0 + 86400000 (24 hours) and a new request hits HTTP 429 SHARED_QUOTA_EXHAUSTED"
+    then:
+      - "In case (a), QuotaWarningLatch(GEMINI_SPATIAL) resets immediately to AVAILABLE and VIS/OSM return to green so a future outage pops once again"
+      - "In case (b), the expired 24-hour latch re-arms, updates exhaustedAtEpochMs to the new timestamp, and displays the pop-up warning once for the new 24-hour period"
+
+  - number: 10
+    id: "transient-rpm-burst-does-not-latch-24h-channel-outage"
+    name: "Transient per-minute burst (RPM) returns retryable busy status without latching 24-hour channel unavailability"
+    type: "negative"
+    given:
+      - "Upstream Gemini returns HTTP 429 for a short per-minute burst (PerMinute quotaId) rather than daily quota exhaustion (PerDay)"
+    when:
+      - "maya-spatial-edge classifies the upstream error and responds to the client"
+    then:
+      - "maya-spatial-edge returns HTTP 429 with error_code 'TRANSIENT_RATE_BURST' (retryable: true, resupply_window_hours: null) rather than 'SHARED_QUOTA_EXHAUSTED'"
+      - "The client falls back cleanly to on-phone GPS for that tap without setting EXHAUSTED_NOTIFIED for 24 hours"
+
+  - number: 11
+    id: "personal-byok-invalid-or-exceeded-warns-once-with-user-scope"
+    name: "Rejected or quota-exceeded personal BYOK key pops once per state change with USER_BYOK scope"
+    type: "negative"
+    given:
+      - "The user saved a personal Gemini or what3words key and that channel's USER_BYOK latch is AVAILABLE"
+    when:
+      - "maya-spatial-edge returns HTTP 401 (USER_BYOK_INVALID) or HTTP 429 (USER_BYOK_QUOTA_EXHAUSTED) for GEMINI_SPATIAL, or HTTP 200 with quota_status { what3words_exhausted: true, exhausted_scope: 'USER_BYOK' } for WHAT3WORDS"
+    then:
+      - "activeQuotaWarningDialog displays once naming the user's personal API key (never blaming the shared free pool) and transitions that channel's USER_BYOK latch to EXHAUSTED_NOTIFIED"
+      - "Subsequent requests with the same unchanged personal key suppress duplicate pop-ups until the user edits/clears the key in Settings or 24 hours elapse"
+
+  - number: 12
+    id: "release-branch-and-apk-binary-reject-embedded-secrets"
+    name: "Release build and git branch audit fail if any production key, raw AIza/AQ./w3w secret, or release endpoint override UI is present"
+    type: "negative"
+    given:
+      - "The application is assembled in release mode (./gradlew assembleRelease) on branch release/0.1.0"
+    when:
+      - "Automated secret and UI contract checks inspect BuildConfig, ByokApiKeysDialog, git tracked files, and decompiled APK strings"
+    then:
+      - "BuildConfig contains MAYA_EDGE_BASE_URL (HTTPS) and does NOT contain MAYA_EDGE_API_KEY or any Gemini/what3words key field"
+      - "ByokApiKeysDialog in release builds renders only Personal Gemini API Key and Personal what3words API Key inputs (zero Edge URL or Edge Bearer fields)"
+      - "Regex scan across git tracked files and APK strings for 'AIza[0-9A-Za-z_-]{35}', 'AQ\.[0-9A-Za-z_-]+', and known dev/staging tokens returns 0 matches"
+
+implementation_expectations:
+  canonical_client_seam:
+    primary_cloud_client: "maya.data.reconcile.SpatialEdgeApiService calling POST <MAYA_EDGE_BASE_URL>/v1/spatial/reconcile. Remove legacy token.isEmpty() guard; require only valid HTTPS baseUrl in release."
+    local_byok_fallback_seam: "When POST /v1/spatial/reconcile fails with HTTP 429 on GEMINI_SPATIAL and the user has a non-blank local what3wordsApiKey, ReconcileLocationUseCase invokes HttpWhat3WordsResolver directly with the verified on-phone GpsFix so personal W3W keeps working."
+    legacy_direct_router_cleanup: "Do not route release traffic through direct-from-APK Vertex/AI Studio calls in HttpSpatialEdgeClient when MAYA_EDGE_BASE_URL is configured; all cloud spatial checks flow through maya-spatial-edge."
+
+  wire_contract_v1_spatial_reconcile:
+    request_headers:
+      required:
+        - "X-Consent-Granted: true (HTTP 403 CONSENT_REQUIRED if missing or != 'true')"
+        - "X-Correlation-ID: <uuid-v4>"
+        - "X-Maya-Install-Id: <uuid-v4> (generated lazily post-consent and persisted in TinkDataStorePreferencesStore)"
+      optional_byok:
+        - "X-Gemini-Api-Key: <trimmed non-blank user Gemini key>"
+        - "X-What3Words-Api-Key: <trimmed non-blank user what3words key>"
+      prohibited_in_release:
+        - "Authorization: Bearer <static-apk-secret>"
+    response_200_quota_extension:
+      $schema: "https://json-schema.org/draft/2020-12/schema"
+      title: "QuotaStatusDto"
+      type: "object"
+      additionalProperties: false
+      required: ["gemini_exhausted", "what3words_exhausted", "exhausted_scope", "what3words_error_reason", "resupply_window_hours"]
+      properties:
+        gemini_exhausted: { type: "boolean" }
+        what3words_exhausted: { type: "boolean" }
+        exhausted_scope: { type: ["string", "null"], enum: ["SHARED_FREE_TIER", "USER_BYOK", null] }
+        what3words_error_reason: { type: ["string", "null"], enum: ["QUOTA_EXCEEDED", "INVALID_KEY", null] }
+        resupply_window_hours: { type: "integer", const: 24 }
+    error_response_401_429_503:
+      $schema: "https://json-schema.org/draft/2020-12/schema"
+      title: "SpatialReconcileQuotaErrorDto"
+      type: "object"
+      additionalProperties: false
+      required: ["error_code", "exhausted_service", "exhausted_scope", "retryable", "resupply_window_hours"]
+      properties:
+        error_code:
+          type: "string"
+          enum:
+            - "SHARED_QUOTA_EXHAUSTED"
+            - "USER_BYOK_QUOTA_EXHAUSTED"
+            - "USER_BYOK_INVALID"
+            - "TRANSIENT_RATE_BURST"
+            - "CONSENT_REQUIRED"
+        exhausted_service:
+          type: ["string", "null"]
+          enum: ["GEMINI_SPATIAL", "WHAT3WORDS", null]
+        exhausted_scope:
+          type: ["string", "null"]
+          enum: ["SHARED_FREE_TIER", "USER_BYOK", null]
+        retryable: { type: "boolean" }
+        resupply_window_hours: { type: ["integer", "null"] }
+    upstream_error_classification_in_edge:
+      gemini_daily_vs_minute: "Inspect upstream Google 429 error details/quotaId: map 'PerDay' (or edge global/per-install 24h bucket exhaustion, or EDGE_FREE_TIER_ENABLED=false) to SHARED_QUOTA_EXHAUSTED (or USER_BYOK_QUOTA_EXHAUSTED when X-Gemini-Api-Key was supplied); map 'PerMinute' burst 429s to TRANSIENT_RATE_BURST."
+      what3words_401_402_429: "Catch upstream what3words HTTP 429 and HTTP 402 ('QuotaExceeded') and return HTTP 200 with what3words: null, quota_status.what3words_exhausted = true, what3words_error_reason = 'QUOTA_EXCEEDED', and appropriate exhausted_scope; catch HTTP 401/403 on X-What3Words-Api-Key as what3words_exhausted = true, exhausted_scope = 'USER_BYOK', what3words_error_reason = 'INVALID_KEY'."
+
+  deterministic_state_machine_and_di_seams:
+    quota_clock_interface: "Define fun interface QuotaClock { fun nowEpochMs(): Long } in maya.domain.time (production: System::currentTimeMillis; unit tests: FakeQuotaClock)."
+    domain_types:
+      - "enum class QuotaChannel { GEMINI_SPATIAL, WHAT3WORDS }"
+      - "enum class QuotaScope { SHARED_FREE_TIER, USER_BYOK }"
+      - "enum class QuotaLatchStatus { AVAILABLE, EXHAUSTED_NOTIFIED }"
+      - "data class QuotaWarningLatch(val channel: QuotaChannel, val scope: QuotaScope = QuotaScope.SHARED_FREE_TIER, val status: QuotaLatchStatus = QuotaLatchStatus.AVAILABLE, val exhaustedAtEpochMs: Long? = null)"
+    secure_preferences_store_additions:
+      - "suspend fun getOrCreateInstallId(): String"
+      - "suspend fun getQuotaWarningLatch(channel: QuotaChannel): QuotaWarningLatch"
+      - "suspend fun setQuotaWarningLatch(latch: QuotaWarningLatch)"
+      - "suspend fun resetQuotaWarningLatch(channel: QuotaChannel)"
+      - "Mirror all four methods identically in TinkDataStorePreferencesStore and InMemorySecurePreferencesStore."
+    resupply_window_ms: 86400000
+
+  ui_state_and_exact_popup_copy:
+    guidance_ui_state_fields:
+      - "val activeQuotaWarningDialog: QuotaWarningDialogUiModel? = null"
+      - "Internal FIFO ArrayDeque<QuotaWarningDialogUiModel> in GuidanceViewModel so simultaneous WHAT3WORDS + GEMINI_SPATIAL transitions display sequentially without dropping either one-time warning."
+    viewmodel_intents:
+      - "fun onQuotaWarningDismissed() — clears current activeQuotaWarningDialog and pops next queued item if non-empty."
+      - "fun onQuotaWarningOpenSettings() — clears current dialog and sets isByokSettingsDialogVisible = true."
+    exact_strings:
+      primary_cta: "Add Key in Settings"
+      dismiss_cta: "OK"
+      shared_gemini_title: "Cloud landmark checks paused for up to 24 hours"
+      shared_gemini_body: "The shared free Gemini key has reached its limit and will not be available again until free keys are resupplied in the next 24-hour period. Your on-phone GPS, live compass, and map are still working. You can add your own free Gemini key in Settings (https://aistudio.google.com/apikey) to use cloud landmark checks straight away."
+      shared_w3w_title: "3-word addresses paused for up to 24 hours"
+      shared_w3w_body: "The shared free what3words key has reached its limit and will not be available again until free keys are resupplied in the next 24-hour period. Your GPS, compass, map landmarks, and visual checks are still working, and coordinates are shown instead. You can add your own what3words key in Settings at any time."
+      user_byok_invalid_title: "Personal API key rejected"
+      user_byok_invalid_body: "Your personal API key in Settings was not accepted by the provider. Your on-phone GPS, live compass, and map are still working. Update or clear the key in Settings to switch back to the shared free keys."
+      user_byok_quota_title: "Personal API key limit reached for up to 24 hours"
+      user_byok_quota_body: "Your personal API key has reached its quota limit until the next 24-hour period. Your on-phone GPS, live compass, and map are still working. You can update or clear your key in Settings at any time."
+
+  release_branch_and_secret_hygiene:
+    branch_name: "release/0.1.0"
+    committed_on_release_branch:
+      - "Public BuildConfig.MAYA_EDGE_BASE_URL pointing to production maya-spatial-edge HTTPS URL"
+      - "Backend Secret Manager env var bindings (GEMINI_FREE_TIER_API_KEY, WHAT3WORDS_FREE_TIER_API_KEY), EDGE_FREE_TIER_ENABLED=true, 256 KB body cap, and 24-hour bucket defaults"
+      - "Compliant Overpass/OSMDroid User-Agent ('MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)')"
+    strictly_excluded_from_git_and_apk:
+      - "Raw secret values (stored solely in GCP Secret Manager on mayaguideme-codebabe) and all personal/billing-linked developer keys"
+
+  bdd_test_matrix_for_ag:
+    backend_pytest:
+      - "test_shared_free_tier_happy_path_returns_200_and_healthy_quota_status"
+      - "test_w3w_402_or_429_returns_200_partial_degradation_with_what3words_exhausted_true"
+      - "test_gemini_per_day_429_returns_429_shared_quota_exhausted_24h"
+      - "test_gemini_per_minute_429_returns_transient_rate_burst_without_24h_exhaustion"
+      - "test_byok_headers_override_shared_keys_and_map_401_429_to_user_byok_scope"
+    android_junit:
+      - "SpatialEdgeApiServiceTest: omits Authorization header, attaches X-Consent-Granted + X-Correlation-ID + X-Maya-Install-Id + optional BYOK headers, parses 200 quota_status and 429 error envelopes"
+      - "TinkDataStorePreferencesStoreTest: encrypts/persists installId and per-channel QuotaWarningLatch; surgical clear of single BYOK key resets only that channel's latch"
+      - "GuidanceViewModelQuotaLatchTest: verifies Scenarios 4-11 with FakeQuotaClock (1st failure pops once, 2nd..Nth + restart suppressed, FIFO dual-channel queue, 200 recovery or +24h clock re-arms latch)"
