@@ -31,7 +31,7 @@ scenarios:
   - number: 1
     id: "calm-sequential-first-run-without-byok-interruption"
     name: "First-run onboarding proceeds one calm step at a time with BYOK moved to Settings"
-    status: "pending"
+    status: "implemented"
     given:
       - "The user launches Maya guide me for the first time with consentGranted == false"
     when:
@@ -46,7 +46,7 @@ scenarios:
   - number: 2
     id: "byok-api-keys-configured-exclusively-in-settings"
     name: "Optional BYOK API keys live in Settings with accurate server-managed edge wording"
-    status: "pending"
+    status: "implemented"
     given:
       - "The user has completed first-run consent and is on the main screen"
     when:
@@ -61,7 +61,7 @@ scenarios:
     id: "zero-embedded-secrets-in-apk-release-gate"
     name: "Compiled APK contains zero embedded Gemini, what3words, or edge bearer secrets"
     type: "negative"
-    status: "pending"
+    status: "implemented"
     given:
       - "A release or debug APK is assembled from the repository"
     when:
@@ -73,7 +73,7 @@ scenarios:
   - number: 4
     id: "accurate-privacy-and-storage-disclosure"
     name: "Consent and About/Privacy copy avoids absolute 'never stored' claims"
-    status: "pending"
+    status: "implemented"
     given:
       - "The user views the first-run consent dialog or the in-app About / Privacy information"
     when:
@@ -86,7 +86,7 @@ scenarios:
   - number: 5
     id: "honest-grounding-copy-replaces-safety-claim"
     name: "UI uses 'Take your time' instead of claiming 'You are safe'"
-    status: "pending"
+    status: "implemented"
     given:
       - "The user is on any onboarding, grounding, capture, or fallback screen in Maya guide me"
     when:
@@ -98,7 +98,7 @@ scenarios:
   - number: 6
     id: "exact-coordinates-hidden-by-default"
     name: "Exact latitude and longitude coordinates are hidden by default to protect user privacy"
-    status: "pending"
+    status: "implemented"
     given:
       - "Maya guide me has a live GPS fix or a reconciled location result"
       - "The user has not explicitly opted in to show exact coordinates"
@@ -112,7 +112,7 @@ scenarios:
   - number: 7
     id: "reconciled-spatial-result-displays-full-grounding-contract"
     name: "Successful outdoor spatial reconciliation displays accuracy radius, confidence, landmark result, and grounding sentence"
-    status: "pending"
+    status: "implemented"
     given:
       - "The user has granted consent, camera, and location permissions"
       - "The user captures an outdoor scene with visible landmarks and maya-spatial-edge returns HTTP 200 with a reconciled LocationProof"
@@ -129,7 +129,7 @@ scenarios:
     id: "indoor-or-offline-fallback-remains-honest-without-fabricated-matches"
     name: "Local GPS fallback degrades honestly without fabricating landmark matches or confidence"
     type: "negative"
-    status: "pending"
+    status: "implemented"
     given:
       - "The user captures a frame indoors with no recognisable street landmarks, or the device is offline / edge reconciliation is unavailable"
     when:
