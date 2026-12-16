@@ -14,6 +14,19 @@ import kotlinx.coroutines.launch
 import maya.core.storage.SecurePreferencesStore
 
 /**
+ * Deterministic sequential first-run onboarding state machine (`0.1.0-rc2` Gold-review hardening).
+ *
+ * Prevents modal dialog stacking and keeps optional BYOK configuration strictly out of first-run
+ * onboarding (`ConsentRequired -> PermissionRequest -> Ready`).
+ */
+sealed interface OnboardingStep {
+    data object Loading : OnboardingStep
+    data object ConsentRequired : OnboardingStep
+    data object PermissionRequest : OnboardingStep
+    data object Ready : OnboardingStep
+}
+
+/**
  * Value bundle for optional Personal Gemini and Personal what3words BYOK keys.
  */
 data class ByokFormValues(
@@ -22,22 +35,28 @@ data class ByokFormValues(
 )
 
 /**
- * Immutable UI state representing the first-run telemetry consent gate and
- * optional Bring-Your-Own-Key (BYOK) personal API keys.
+ * Immutable UI state representing the deterministic [OnboardingStep] sequence and
+ * Settings-invoked Bring-Your-Own-Key (BYOK) personal API keys.
  */
 data class OnboardingUiState(
-    val isLoading: Boolean = true,
+    val step: OnboardingStep = OnboardingStep.Loading,
     val consentGranted: Boolean = false,
-    val showConsentDialog: Boolean = false,
     val showByokSetup: Boolean = false,
     val geminiApiKey: String? = null,
     val what3wordsApiKey: String? = null,
     val shouldExitApp: Boolean = false,
     val storageError: String? = null
-)
+) {
+    val isLoading: Boolean
+        get() = step == OnboardingStep.Loading
+
+    val showConsentDialog: Boolean
+        get() = step == OnboardingStep.ConsentRequired && !shouldExitApp
+}
 
 /**
- * ViewModel orchestrating the mandatory first-run consent gate and optional personal BYOK key setup.
+ * ViewModel orchestrating the calm sequential first-run consent/permission state machine
+ * and post-consent Settings BYOK key management.
  *
  * Depends strictly on [SecurePreferencesStore] so it remains completely decoupled from
  * Android Keystore / DataStore in tests and previews.
@@ -52,6 +71,8 @@ class OnboardingViewModel(
     private val _uiState = MutableStateFlow(OnboardingUiState())
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
 
+    private var permissionsEvaluatedForSession: Boolean = false
+
     init {
         observePreferences()
     }
@@ -65,11 +86,19 @@ class OnboardingViewModel(
             ) { consentGranted, geminiKey, what3wordsKey ->
                 Triple(consentGranted, geminiKey, what3wordsKey)
             }.collect { (consentGranted, geminiKey, what3wordsKey) ->
+                if (!consentGranted) {
+                    permissionsEvaluatedForSession = false
+                }
                 _uiState.update { current ->
+                    val nextStep = when {
+                        !consentGranted -> OnboardingStep.ConsentRequired
+                        permissionsEvaluatedForSession -> OnboardingStep.Ready
+                        else -> OnboardingStep.PermissionRequest
+                    }
                     current.copy(
-                        isLoading = false,
+                        step = nextStep,
                         consentGranted = consentGranted,
-                        showConsentDialog = !consentGranted && !current.shouldExitApp,
+                        showByokSetup = if (consentGranted) current.showByokSetup else false,
                         geminiApiKey = geminiKey,
                         what3wordsApiKey = what3wordsKey
                     )
@@ -80,7 +109,8 @@ class OnboardingViewModel(
 
     /**
      * Persists `consentGranted = true`, initializes the encrypted anonymous `installId`,
-     * and advances to optional BYOK setup.
+     * closes the consent dialog cleanly, and advances strictly to [OnboardingStep.PermissionRequest]
+     * without opening the optional BYOK dialog during first-run onboarding.
      */
     fun acceptConsent() {
         scope.launch {
@@ -88,14 +118,34 @@ class OnboardingViewModel(
                 preferencesStore.setConsentGranted(true)
                 preferencesStore.getOrCreateInstallId()
                 _uiState.update { current ->
+                    val nextStep = if (permissionsEvaluatedForSession) {
+                        OnboardingStep.Ready
+                    } else {
+                        OnboardingStep.PermissionRequest
+                    }
                     current.copy(
+                        step = nextStep,
                         consentGranted = true,
-                        showConsentDialog = false,
-                        showByokSetup = true,
+                        showByokSetup = false,
                         shouldExitApp = false,
                         storageError = null
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * Marks the initial runtime permission evaluation/request step complete and transitions
+     * from [OnboardingStep.PermissionRequest] to [OnboardingStep.Ready].
+     */
+    fun onRuntimePermissionsResolved() {
+        permissionsEvaluatedForSession = true
+        _uiState.update { current ->
+            if (current.consentGranted) {
+                current.copy(step = OnboardingStep.Ready)
+            } else {
+                current
             }
         }
     }
@@ -112,10 +162,11 @@ class OnboardingViewModel(
             } catch (_: GeneralSecurityException) {
                 // Consent remains false and app exits cleanly below.
             }
+            permissionsEvaluatedForSession = false
             _uiState.update { current ->
                 current.copy(
+                    step = OnboardingStep.ConsentRequired,
                     consentGranted = false,
-                    showConsentDialog = false,
                     showByokSetup = false,
                     shouldExitApp = true
                 )
@@ -125,7 +176,7 @@ class OnboardingViewModel(
 
     /**
      * Surgically updates or clears changed personal BYOK keys (resetting only the modified
-     * channel's 24-hour quota latch) and closes the dialog.
+     * channel's 24-hour quota latch) and closes the Settings modal.
      */
     fun saveByokKeys(
         geminiApiKey: String?,
@@ -157,7 +208,7 @@ class OnboardingViewModel(
     }
 
     /**
-     * Dismisses the optional BYOK setup dialog without altering existing saved keys.
+     * Dismisses the optional BYOK Settings modal without altering existing saved keys.
      */
     fun skipByokSetup() {
         _uiState.update { current ->
@@ -166,11 +217,11 @@ class OnboardingViewModel(
     }
 
     /**
-     * Reopens the optional BYOK dialog from post-consent settings.
+     * Opens the optional Personal API Keys modal from post-consent Settings (or HTTP 429 action).
      */
     fun openByokSettings() {
         _uiState.update { current ->
-            if (current.consentGranted) {
+            if (current.consentGranted && current.step != OnboardingStep.ConsentRequired) {
                 current.copy(showByokSetup = true)
             } else {
                 current

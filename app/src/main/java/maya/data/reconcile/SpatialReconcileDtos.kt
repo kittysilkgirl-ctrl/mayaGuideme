@@ -127,6 +127,8 @@ data class SpatialReconcileResponseDto(
     val distanceToDestinationM: Float?,
     val streetAddress: String? = null,
     val what3words: String? = null,
+    val matchedLandmarkName: String? = null,
+    val groundingSentence: String? = null,
     val quotaStatus: QuotaStatusDto? = null
 )
 
@@ -260,6 +262,8 @@ fun parseSpatialReconcileResponseDto(jsonText: String): SpatialReconcileResponse
         distanceToDestinationM = root["distance_to_destination_m"].asDouble()?.toFloat(),
         streetAddress = root["street_address"].asString()?.trim()?.takeIf { it.isNotEmpty() },
         what3words = root["what3words"].asString()?.trim()?.takeIf { it.isNotEmpty() },
+        matchedLandmarkName = root["matched_landmark_name"].asString()?.trim()?.takeIf { it.isNotEmpty() },
+        groundingSentence = root["grounding_sentence"].asString()?.trim()?.takeIf { it.isNotEmpty() },
         quotaStatus = parsedQuota
     )
 }
@@ -429,6 +433,8 @@ fun SpatialReconcileResponseDto.toDomain(): ReconciledFix {
         distanceToDestinationMeters = distanceToDestinationM,
         streetAddress = streetAddress,
         what3words = what3words,
+        matchedLandmarkName = matchedLandmarkName,
+        groundingSentence = groundingSentence,
         quotaStatus = quotaStatus?.toDomain()
     )
 }

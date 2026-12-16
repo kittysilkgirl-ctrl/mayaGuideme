@@ -91,10 +91,12 @@ class SettingsManualEndpointOverrideTest {
             val guidanceVm = buildReleaseGuidanceViewModel(recordedRequests) { false }
             guidanceVm.onPermissionsUpdated(true, true, false)
 
-            // When: user accepts consent and skips optional BYOK setup
+            // When: user accepts consent — transitions to PermissionRequest with zero BYOK prompt
             onboardingVm.acceptConsent()
             awaitCondition { guidanceVm.uiState.value.consentGranted.takeIf { it } }
-            onboardingVm.skipByokSetup()
+            assertEquals(OnboardingStep.PermissionRequest, onboardingVm.uiState.value.step)
+            onboardingVm.onRuntimePermissionsResolved()
+            assertEquals(OnboardingStep.Ready, onboardingVm.uiState.value.step)
             guidanceVm.onFindMeClick()
             val outOfBoxState = awaitCondition {
                 guidanceVm.uiState.value.takeIf {

@@ -29,7 +29,7 @@ android {
         //noinspection OldTargetApi
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0-rc1"
+        versionName = "0.1.0-rc2"
 
         val edgeBaseUrl = (
             localProperties.getProperty("MAYA_EDGE_BASE_URL")

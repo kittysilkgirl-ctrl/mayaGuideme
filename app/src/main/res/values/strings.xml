@@ -1,5 +1,4 @@
 <resources>
     <string name="app_name">Maya Guide Me</string>
-    <string name="grounding_default_prompt">You are safe. Take your time capturing your surroundings.</string>
-
+    <string name="grounding_default_prompt">Take your time capturing your surroundings.</string>
 </resources>

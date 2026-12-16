@@ -35,24 +35,23 @@ data class QuotaWarningDialogUiModel(
 
         const val SHARED_GEMINI_TITLE = "Cloud landmark checks paused for up to 24 hours"
         const val SHARED_GEMINI_BODY =
-            "The shared free Gemini key has reached its limit and will not be available again " +
-                "until free keys are resupplied in the next 24-hour period. Your on-phone GPS, " +
-                "live compass, and map are still working. You can add your own free Gemini key " +
-                "in Settings (https://aistudio.google.com/apikey) to use cloud landmark checks " +
-                "straight away."
+            "Managed maya-spatial-edge cloud landmark capacity has reached its limit for the " +
+                "current 24-hour period. Take your time — your on-phone GPS, live compass, and " +
+                "map are still working. You can enter your own Gemini API key in Settings " +
+                "(https://aistudio.google.com/apikey) to use cloud landmark checks straight away."
 
         const val SHARED_W3W_TITLE = "3-word addresses paused for up to 24 hours"
         const val SHARED_W3W_BODY =
-            "The shared free what3words key has reached its limit and will not be available " +
-                "again until free keys are resupplied in the next 24-hour period. Your GPS, " +
-                "compass, map landmarks, and visual checks are still working, and coordinates " +
-                "are shown instead. You can add your own what3words key in Settings at any time."
+            "Managed maya-spatial-edge 3-word address capacity has reached its limit for the " +
+                "current 24-hour period. Your GPS, compass, map landmarks, and visual checks are " +
+                "still working, and exact coordinates remain available whenever you choose to " +
+                "reveal them. You can enter your own what3words key in Settings at any time."
 
         const val USER_BYOK_INVALID_TITLE = "Personal API key rejected"
         const val USER_BYOK_INVALID_BODY =
             "Your personal API key in Settings was not accepted by the provider. Your on-phone " +
                 "GPS, live compass, and map are still working. Update or clear the key in " +
-                "Settings to switch back to the shared free keys."
+                "Settings to return to the managed maya-spatial-edge service."
 
         const val USER_BYOK_QUOTA_TITLE = "Personal API key limit reached for up to 24 hours"
         const val USER_BYOK_QUOTA_BODY =

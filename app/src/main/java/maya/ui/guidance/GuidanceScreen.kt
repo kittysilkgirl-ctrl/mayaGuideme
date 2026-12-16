@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,12 +28,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mayaguideme.service.camera.CameraCaptureService
 
@@ -41,6 +44,14 @@ private val TOP_ACTION_BUTTON_SIZE = 48.dp
 private val INLINE_SPINNER_SIZE = 14.dp
 private val INLINE_SPINNER_STROKE = 2.dp
 private const val TOP_WAYPOINT_SUMMARY_LIMIT = 3
+
+/**
+ * Verifiable main-screen grounding reassurance copy (`rc2-gold-review-hardening` Scenario 5).
+ */
+object GuidanceScreenCopy {
+    const val CALM_GROUNDING_BOUNDARY =
+        "Take your time · Orientation aid, not for emergency use"
+}
 
 /**
  * Callback bundle keeping [GuidanceScreen] parameter count clean and strictly stateless.
@@ -56,6 +67,7 @@ data class GuidanceScreenCallbacks(
     val onOpenByokSettings: () -> Unit,
     val onDismissQuotaWarning: () -> Unit = {},
     val onQuotaWarningOpenSettings: () -> Unit = {},
+    val onToggleExactCoordinates: () -> Unit = {},
     val onOpenAboutSheet: () -> Unit = {},
     val onDismissAboutSheet: () -> Unit = {}
 )
@@ -64,11 +76,10 @@ data class GuidanceScreenCallbacks(
  * Stateless spatial guidance screen for Maya Guide Me rendering strictly from [GuidanceUiState].
  *
  * Hosts the neutral OSMDroid `6.1.20` map with Canvas `'X'` marker (`#E91E63`) and deduplicated
- * waypoint pins (`#F48FB1`), `3mm` methodology status strip, inline reconciliation spinner,
- * live CameraX capture frame, `100.dp x 100.dp` grayscale thumbnail, compass heading pill,
- * permanently mounted bottom CTAs, and pure-black About modal sheet.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
+ * waypoint pins (`#F48FB1`), `3mm` methodology status strip, full reconciled spatial grounding
+ * card (accuracy radius, confidence, OSM landmark match, plain-English grounding sentence) with
+ * default-hidden coordinates, honest Local GPS fallback status, live CameraX capture frame,
+ * `100.dp x 100.dp` grayscale thumbnail, compass heading pill, and permanently mounted bottom CTAs.
  */
 @Composable
 fun GuidanceScreen(
@@ -85,6 +96,7 @@ fun GuidanceScreen(
 
         GuidanceTopOverlay(
             uiState = uiState,
+            onToggleExactCoordinates = callbacks.onToggleExactCoordinates,
             onOpenAboutSheet = callbacks.onOpenAboutSheet,
             onOpenByokSettings = callbacks.onOpenByokSettings,
             modifier = Modifier
@@ -158,26 +170,30 @@ private fun GuidanceModalOverlays(
 }
 
 /**
- * Top overlay hosting the `3mm` methodology strip, hidden-when-empty location readouts,
- * inline spatial reconciliation status spinner, offline indicator, Help (`?`) + Settings actions,
- * and the `100.dp x 100.dp` grayscale capture thumbnail.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
+ * Top overlay hosting the `3mm` methodology strip, full spatial grounding readout card
+ * (with default-hidden exact coordinates), inline reconciliation status spinner, offline indicator,
+ * Help (`?`) + Settings actions, and the `100.dp x 100.dp` grayscale capture thumbnail.
  */
 @Composable
 private fun GuidanceTopOverlay(
     uiState: GuidanceUiState,
+    onToggleExactCoordinates: () -> Unit,
     onOpenAboutSheet: () -> Unit,
     onOpenByokSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val waypointSummary = remember(uiState.comparableWaypoints) {
-        uiState.comparableWaypoints
-            .take(TOP_WAYPOINT_SUMMARY_LIMIT)
-            .takeIf { it.isNotEmpty() }
-            ?.joinToString(" · ") { "${it.name} (${it.distanceMeters.toInt()}m)" }
+    val waypointSummary = remember(uiState.isHostedReconciled, uiState.comparableWaypoints) {
+        if (!uiState.isHostedReconciled) {
+            null
+        } else {
+            uiState.comparableWaypoints
+                .take(TOP_WAYPOINT_SUMMARY_LIMIT)
+                .takeIf { it.isNotEmpty() }
+                ?.joinToString(" · ") { "${it.name} (${it.distanceMeters.toInt()}m)" }
+        }
     }
     val isLoadingFix = uiState.isReconciling || uiState.isResolving
+    val showReadoutCard = uiState.resolvedLocation != null
 
     Row(
         modifier = modifier,
@@ -192,11 +208,11 @@ private fun GuidanceTopOverlay(
         ) {
             MethodologyStatusStrip(tiles = uiState.methodologyTiles)
 
-            if (uiState.visibleStreetAddress != null || uiState.secondaryLocationReadout != null) {
+            if (showReadoutCard) {
                 LocationReadoutCard(
-                    streetAddress = uiState.visibleStreetAddress,
-                    secondaryReadout = uiState.secondaryLocationReadout,
-                    waypointSummary = waypointSummary
+                    uiState = uiState,
+                    waypointSummary = waypointSummary,
+                    onToggleExactCoordinates = onToggleExactCoordinates
                 )
             }
             uiState.reconciliationStatusText?.let { statusText ->
@@ -208,7 +224,7 @@ private fun GuidanceTopOverlay(
             }
             if (uiState.isOffline) {
                 StatusBadgeCard(
-                    text = "Offline mode — using local GPS & cached map tiles",
+                    text = "Offline mode — Local GPS fallback & cached map tiles",
                     isError = false
                 )
             }
@@ -254,7 +270,7 @@ private fun GuidanceTopRightActions(
             ) {
                 Icon(
                     imageVector = Icons.Default.Settings,
-                    contentDescription = "API Key Settings"
+                    contentDescription = "Personal API Keys (Optional)"
                 )
             }
         }
@@ -265,16 +281,20 @@ private fun GuidanceTopRightActions(
 }
 
 /**
- * Renders resolved street address (only when non-empty), secondary coordinate/what3words readout,
- * and optional nearby comparable waypoint summary.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
+ * Renders the spatial grounding readout card:
+ * - On verified hosted matches (`Scenario 7`): matched OSM landmark, street address, accuracy radius
+ *   in metres + confidence percentage, plain-English grounding sentence, optional 3-word address,
+ *   and nearby waypoints.
+ * - On Local GPS fallback (`Scenario 8`): local GPS accuracy radius (if available) with zero
+ *   fabricated landmark, confidence, or grounding containers.
+ * - Privacy default (`Scenario 6`): raw latitude/longitude stays hidden behind a deliberate
+ *   `"Show exact coordinates"` / `"Hide exact coordinates"` tap-to-reveal action.
  */
 @Composable
 private fun LocationReadoutCard(
-    streetAddress: String?,
-    secondaryReadout: String?,
-    waypointSummary: String? = null
+    uiState: GuidanceUiState,
+    waypointSummary: String?,
+    onToggleExactCoordinates: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -284,35 +304,72 @@ private fun LocationReadoutCard(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            streetAddress?.let { address ->
-                Text(
-                    text = address,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            secondaryReadout?.let { secondary ->
-                Text(
-                    text = secondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.secondary
-                )
-            }
-            waypointSummary?.let { waypoints ->
-                Text(
-                    text = waypoints,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            LocationReadoutTextRows(uiState = uiState, waypointSummary = waypointSummary)
+            if (uiState.canToggleExactCoordinates) {
+                TextButton(
+                    onClick = onToggleExactCoordinates,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = uiState.exactCoordinatesToggleLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }
 }
 
+@Composable
+private fun LocationReadoutTextRows(
+    uiState: GuidanceUiState,
+    waypointSummary: String?
+) {
+    val landmark = uiState.matchedLandmarkName
+    val street = uiState.visibleStreetAddress
+        ?.takeUnless { landmark != null && it.equals(landmark, ignoreCase = true) }
+    val acc = uiState.accuracyRadiusMeters
+    val conf = uiState.confidencePercent
+    val metricsLine = when {
+        acc != null && conf != null -> "Accuracy: ±$acc m · Confidence: $conf%"
+        acc != null -> "Accuracy: ±$acc m"
+        conf != null -> "Confidence: $conf%"
+        else -> null
+    }
+    val secondary = uiState.secondaryLocationReadout
+    val extraCoords = uiState.visibleExactCoordinates?.takeUnless { it == secondary }
+
+    landmark?.let {
+        Text(
+            text = it,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+    street?.let {
+        Text(text = it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+    }
+    metricsLine?.let {
+        Text(text = it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+    }
+    uiState.groundingSentence?.let {
+        Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+    secondary?.let {
+        Text(text = it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.secondary)
+    }
+    extraCoords?.let {
+        Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+    }
+    waypointSummary?.let {
+        Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
 /**
  * Renders the `100.dp x 100.dp` square high-resolution grayscale thumbnail at top-right.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
  */
 @Composable
 private fun CapturedGrayscaleThumbnailCard(
@@ -341,10 +398,8 @@ private fun CapturedGrayscaleThumbnailCard(
 }
 
 /**
- * Bottom overlay hosting compass heading chip, permission-denied feedback, and permanently mounted
- * `'Find Me'` (no-photo) + `'Camera'` (with-photo) CTAs so vertical layout never jumps during loading.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
+ * Bottom overlay hosting compass heading chip, calm non-emergency reassurance, post-decline
+ * permission feedback, and permanently mounted `'Find Me'` + `'Camera'` CTAs.
  */
 @Composable
 private fun GuidanceBottomOverlay(
@@ -356,15 +411,17 @@ private fun GuidanceBottomOverlay(
     Column(
         modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        uiState.permissionMessage?.let { message ->
-            val fullText = if (uiState.isPermissionPermanentlyDenied) {
-                "$message — enable Camera and Location in system App Settings."
-            } else {
-                message
+        if (!uiState.isPermissionPromptInFlight) {
+            uiState.permissionMessage?.let { message ->
+                val fullText = if (uiState.isPermissionPermanentlyDenied) {
+                    "$message — enable Camera and Location in system App Settings."
+                } else {
+                    message
+                }
+                StatusBadgeCard(text = fullText, isError = true)
             }
-            StatusBadgeCard(text = fullText, isError = true)
         }
 
         val compassText = when {
@@ -373,6 +430,11 @@ private fun GuidanceBottomOverlay(
             else -> null
         }
         compassText?.let { label -> CompassHeadingPill(label = label) }
+
+        StatusBadgeCard(
+            text = GuidanceScreenCopy.CALM_GROUNDING_BOUNDARY,
+            isError = false
+        )
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -434,8 +496,6 @@ private fun CompassHeadingPill(label: String) {
 /**
  * Compact status/error badge card displayed over the map, optionally rendering an inline
  * `14.dp` [CircularProgressIndicator] during background reconciliation without blocking map touch.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
  */
 @Composable
 private fun StatusBadgeCard(
@@ -454,7 +514,7 @@ private fun StatusBadgeCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

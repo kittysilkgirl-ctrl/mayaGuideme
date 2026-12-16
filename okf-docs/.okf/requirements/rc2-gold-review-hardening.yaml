@@ -1,0 +1,176 @@
+okf_version: "0.1"
+type: "requirement"
+id: "rc2-gold-review-hardening"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-16T01:48:00Z"
+
+feature:
+  name: "RC2 Gold-Review Hardening — Privacy Defaults, Calm Sequential Onboarding, Honest Copy & Reconciled Result Surface"
+  description: >
+    Address all blocking findings from the 0.1.0-rc1 red-team video review before
+    formal Gold sign-off on Maya guide me: eliminate misleading "Shared free keys"
+    copy and guarantee zero secrets in the APK, replace over-broad privacy and
+    safety claims ("All data is never stored", "You are safe") with accurate,
+    defensible wording, move optional BYOK API keys out of first-run onboarding
+    into Settings, enforce a calm one-step-at-a-time first-run permission flow
+    with zero dialog stacking, hide exact latitude/longitude coordinates by
+    default, and surface full spatial reconciliation outputs (accuracy radius,
+    confidence, landmark result, and grounding sentence) alongside honest
+    Local GPS fallback telemetry.
+
+context:
+  application_state: "first-launch-and-running"
+  role: "application user"
+  target_release: "0.1.0-rc2"
+  supersedes_partial_behavior_in:
+    - "first-run-consent-and-api-keys"
+    - "camerax-and-location-update"
+
+scenarios:
+  - number: 1
+    id: "calm-sequential-first-run-without-byok-interruption"
+    name: "First-run onboarding proceeds one calm step at a time with BYOK moved to Settings"
+    status: "pending"
+    given:
+      - "The user launches Maya guide me for the first time with consentGranted == false"
+    when:
+      - "The user reads and agrees to the mandatory telemetry consent dialog"
+    then:
+      - "consentGranted = true is persisted in Tink-encrypted Jetpack Preferences DataStore"
+      - "The consent dialog closes cleanly before any runtime permission prompt is launched"
+      - "No BYOK API key dialog is presented during first-run onboarding"
+      - "No duplicate or stacked dialogs render behind the system permission prompt"
+      - "No 'you haven't granted permission' error message is shown while a permission prompt is active or before the user has declined"
+
+  - number: 2
+    id: "byok-api-keys-configured-exclusively-in-settings"
+    name: "Optional BYOK API keys live in Settings with accurate server-managed edge wording"
+    status: "pending"
+    given:
+      - "The user has completed first-run consent and is on the main screen"
+    when:
+      - "The user opens Settings and selects Personal API Keys (Optional)"
+    then:
+      - "A single Personal API Keys modal opens showing optional Gemini and what3words key fields"
+      - "The UI copy does NOT use the phrase 'Shared free keys'"
+      - "The UI copy explains that default cloud checks route through the managed maya-spatial-edge service and that optional personal keys are stored locally on-device via Tink AES-256 and forwarded only as TLS request headers"
+      - "Saving or clearing keys persists cleanly in TinkDataStorePreferencesStore and closes the modal without stacking"
+
+  - number: 3
+    id: "zero-embedded-secrets-in-apk-release-gate"
+    name: "Compiled APK contains zero embedded Gemini, what3words, or edge bearer secrets"
+    type: "negative"
+    status: "pending"
+    given:
+      - "A release or debug APK is assembled from the repository"
+    when:
+      - "Automated static inspection and jadx/strings secret scans run against the compiled APK, BuildConfig, resources, and assets"
+    then:
+      - "Zero Gemini API keys, what3words API keys, or static Bearer tokens are present in the APK binary"
+      - "Only the public HTTPS BuildConfig.MAYA_EDGE_BASE_URL endpoint is compiled into the client"
+
+  - number: 4
+    id: "accurate-privacy-and-storage-disclosure"
+    name: "Consent and About/Privacy copy avoids absolute 'never stored' claims"
+    status: "pending"
+    given:
+      - "The user views the first-run consent dialog or the in-app About / Privacy information"
+    when:
+      - "The privacy and data handling summary is displayed"
+    then:
+      - "The copy does NOT state 'All data is never stored'"
+      - "The copy states accurately that raw colour photos are never stored or uploaded and only an ephemeral 768px black-and-white high-pass edge frame, coordinates, and compass bearing are sent during optional cloud spatial checks"
+      - "The copy discloses that maya-spatial-edge does not write user frames or coordinates to a database, while noting standard infrastructure request logs, third-party API processing (Gemini, what3words, Overpass) during cloud checks, OS crash telemetry, and local on-device OpenStreetMap tile caches"
+
+  - number: 5
+    id: "honest-grounding-copy-replaces-safety-claim"
+    name: "UI uses 'Take your time' instead of claiming 'You are safe'"
+    status: "pending"
+    given:
+      - "The user is on any onboarding, grounding, capture, or fallback screen in Maya guide me"
+    when:
+      - "Grounding reassurance copy is rendered"
+    then:
+      - "The string 'You are safe' does not appear anywhere in the application UI or string resources"
+      - "Calm, honest phrasing such as 'Take your time' is displayed alongside the non-emergency boundary notice"
+
+  - number: 6
+    id: "exact-coordinates-hidden-by-default"
+    name: "Exact latitude and longitude coordinates are hidden by default to protect user privacy"
+    status: "pending"
+    given:
+      - "Maya guide me has a live GPS fix or a reconciled location result"
+      - "The user has not explicitly opted in to show exact coordinates"
+    when:
+      - "The main map screen and status readout render"
+    then:
+      - "Raw latitude and longitude numbers are NOT displayed on screen by default"
+      - "A clear, calm 'Show exact coordinates' tap-to-reveal action or Settings toggle (default: off) allows the user to view raw coordinates deliberately when needed"
+      - "Hiding coordinates again immediately removes raw lat/lon from the visible UI"
+
+  - number: 7
+    id: "reconciled-spatial-result-displays-full-grounding-contract"
+    name: "Successful outdoor spatial reconciliation displays accuracy radius, confidence, landmark result, and grounding sentence"
+    status: "pending"
+    given:
+      - "The user has granted consent, camera, and location permissions"
+      - "The user captures an outdoor scene with visible landmarks and maya-spatial-edge returns HTTP 200 with a reconciled LocationProof"
+    when:
+      - "The ViewModel updates MapUiState with the reconciled response"
+    then:
+      - "The UI displays the GPS/reconciled accuracy radius (in metres)"
+      - "The UI displays the reconciliation confidence value (e.g., percentage)"
+      - "The UI displays the matched landmark result grounded against OpenStreetMap"
+      - "The UI displays the plain-English grounding sentence"
+      - "Raw latitude and longitude remain hidden unless the user explicitly revealed them"
+
+  - number: 8
+    id: "indoor-or-offline-fallback-remains-honest-without-fabricated-matches"
+    name: "Local GPS fallback degrades honestly without fabricating landmark matches or confidence"
+    type: "negative"
+    status: "pending"
+    given:
+      - "The user captures a frame indoors with no recognisable street landmarks, or the device is offline / edge reconciliation is unavailable"
+    when:
+      - "Spatial reconciliation cannot verify a visual landmark match and falls back to local sensors"
+    then:
+      - "The status strip clearly displays 'Local GPS fallback' with live compass heading"
+      - "Available local GPS accuracy radius is shown without fabricating a landmark match, confidence score, or reconciled grounding sentence"
+      - "Exact coordinates remain hidden by default unless explicitly revealed by the user"
+
+implementation_expectations:
+  onboarding_state_machine:
+    pattern: "Single deterministic sealed OnboardingStep state inside ViewModel (ConsentRequired -> PermissionRequest -> Ready); never trigger permission dialogs and modal dialogs concurrently."
+    byok_entry_points:
+      - "Settings -> Personal API Keys (Optional)"
+      - "HTTP 429 quota-exhausted dialog ('Enter your own key' action)"
+    prohibited_entry_points:
+      - "First-run onboarding flow immediately after consent"
+  copy_and_string_audit:
+    prohibited_strings:
+      - "Shared free keys"
+      - "All data is never stored"
+      - "You are safe"
+    replacement_direction:
+      - "'You are safe' -> 'Take your time'"
+      - "'Shared free keys' -> 'Managed free service (optional personal keys in Settings)'"
+      - "'All data is never stored' -> Accurate disclosure covering ephemeral edge processing, zero database persistence, standard server/API/OS logs, and local OSM tile cache"
+  coordinate_privacy_default:
+    default_visible: false
+    persistence: "Optional boolean preference (show_exact_coordinates, default false) in SecurePreferencesStore (TinkDataStorePreferencesStore) or explicit session tap-to-reveal toggle."
+    opsec_goal: "Ensure accidental screenshots or screen recordings never expose exact street/building coordinates by default."
+  reconciled_ui_contract:
+    required_fields_on_reconciled_success:
+      - "accuracyRadiusMeters"
+      - "confidencePercent"
+      - "matchedLandmarkName"
+      - "groundingSentence"
+    required_behavior_on_fallback:
+      - "Display 'Local GPS fallback' honestly"
+      - "Display local GPS accuracy radius if available"
+      - "Suppress empty/null landmark and confidence containers (no blank boxes or fabricated claims)"
+  governance_and_verification:
+    adr_decision_log: "Record DEC-004 in .okf/decision-log.md before modifying production Kotlin files."
+    unit_tests: "Add/update JUnit + Coroutines Test coverage for OnboardingViewModel sequential transitions, coordinate visibility default-false toggle, and reconciled vs fallback MapUiState rendering."
+    gold_review_field_gate: "Before requesting formal Gold sign-off from Malisa, record a clean outdoor test clip away from private accommodation showing live spatial reconciliation (accuracy radius, confidence, landmark result, grounding sentence) with exact coordinates hidden by default."

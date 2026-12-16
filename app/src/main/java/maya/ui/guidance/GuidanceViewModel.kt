@@ -36,13 +36,20 @@ data class GuidanceInteractors(
     val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() }
 )
 
+private data class ObservedPreferences(
+    val consentGranted: Boolean,
+    val geminiKey: String?,
+    val what3wordsKey: String?,
+    val showExactCoordinates: Boolean
+)
+
 /**
  * ViewModel for spatial guidance, hosted `maya-spatial-edge` reconciliation (both no-photo
- * and CameraX with-photo), immediate GPS map centering, compass heading HUD, and 24-hour
- * edge-triggered quota warning latches backed by a FIFO dialog queue.
+ * and CameraX with-photo), immediate GPS map centering, compass heading HUD, privacy-first
+ * coordinate visibility toggle, and 24-hour edge-triggered quota warning latches.
  */
 class GuidanceViewModel(
-    private val preferencesStore: SecurePreferencesStore,
+    internal val preferencesStore: SecurePreferencesStore,
     private val cameraCaptureGateway: CameraCaptureGateway,
     private val interactors: GuidanceInteractors,
     private val compassSensorProvider: CompassSensorProvider,
@@ -74,7 +81,7 @@ class GuidanceViewModel(
         quotaClock = interactors.quotaClock
     )
 
-    private val scope: CoroutineScope = externalScope ?: viewModelScope
+    internal val scope: CoroutineScope = externalScope ?: viewModelScope
 
     internal val mutableUiState = MutableStateFlow(GuidanceUiState())
     val uiState: StateFlow<GuidanceUiState> = mutableUiState.asStateFlow()
@@ -82,7 +89,7 @@ class GuidanceViewModel(
     private var cachedGeminiKey: String? = null
     private var cachedWhat3wordsKey: String? = null
     private var latestCompassHeading: CompassHeading = CompassHeading(0f, CompassAccuracy.MEDIUM)
-    private var hasAutoOpenedCameraOnLaunch: Boolean = false
+    internal var hasAutoOpenedCameraOnLaunch: Boolean = false
     private var compassJob: Job? = null
     private var gpsAnchorJob: Job? = null
     private var captureJob: Job? = null
@@ -102,22 +109,28 @@ class GuidanceViewModel(
             combine(
                 preferencesStore.consentGrantedFlow,
                 preferencesStore.geminiApiKeyFlow,
-                preferencesStore.what3wordsApiKeyFlow
-            ) { consentGranted, geminiKey, what3wordsKey ->
-                Triple(consentGranted, geminiKey, what3wordsKey)
-            }.collect { (consentGranted, geminiKey, what3wordsKey) ->
-                cachedGeminiKey = geminiKey
-                cachedWhat3wordsKey = what3wordsKey
+                preferencesStore.what3wordsApiKeyFlow,
+                preferencesStore.showExactCoordinatesFlow
+            ) { consentGranted, geminiKey, what3wordsKey, showExactCoords ->
+                ObservedPreferences(consentGranted, geminiKey, what3wordsKey, showExactCoords)
+            }.collect { prefs ->
+                cachedGeminiKey = prefs.geminiKey
+                cachedWhat3wordsKey = prefs.what3wordsKey
                 mutableUiState.update { current ->
                     current.copy(
-                        consentGranted = consentGranted,
-                        hasGeminiByok = !geminiKey.isNullOrBlank(),
-                        hasWhat3wordsByok = !what3wordsKey.isNullOrBlank(),
+                        consentGranted = prefs.consentGranted,
+                        hasGeminiByok = !prefs.geminiKey.isNullOrBlank(),
+                        hasWhat3wordsByok = !prefs.what3wordsKey.isNullOrBlank(),
+                        showExactCoordinates = prefs.showExactCoordinates,
                         isOffline = !networkConnectivityProvider.isOnline(),
-                        isCameraFrameVisible = if (consentGranted) current.isCameraFrameVisible else false
+                        isCameraFrameVisible = if (prefs.consentGranted) {
+                            current.isCameraFrameVisible
+                        } else {
+                            false
+                        }
                     )
                 }
-                if (consentGranted) {
+                if (prefs.consentGranted) {
                     if (compassJob == null) {
                         compassJob = scope.launch {
                             collectCompassHeadings(
@@ -140,7 +153,7 @@ class GuidanceViewModel(
     }
 
     /**
-     * Updates runtime permission state from the host Activity.
+     * Updates runtime permission state after user evaluation/result from the host Activity.
      */
     fun onPermissionsUpdated(
         hasCameraPermission: Boolean,
@@ -161,6 +174,7 @@ class GuidanceViewModel(
             state.copy(
                 hasCameraPermission = hasCameraPermission,
                 hasLocationPermission = hasLocationPermission,
+                isPermissionPromptInFlight = false,
                 isPermissionPermanentlyDenied = !allGranted && isPermanentlyDenied,
                 permissionMessage = if (allGranted) null else PERMISSION_DENIED_MESSAGE,
                 isCameraFrameVisible = when {
@@ -187,7 +201,11 @@ class GuidanceViewModel(
             mutableUiState.update {
                 it.copy(
                     isCameraFrameVisible = false,
-                    permissionMessage = PERMISSION_DENIED_MESSAGE
+                    permissionMessage = if (it.isPermissionPromptInFlight) {
+                        null
+                    } else {
+                        PERMISSION_DENIED_MESSAGE
+                    }
                 )
             }
             return
@@ -227,7 +245,11 @@ class GuidanceViewModel(
             mutableUiState.update {
                 it.copy(
                     isCameraFrameVisible = false,
-                    permissionMessage = PERMISSION_DENIED_MESSAGE
+                    permissionMessage = if (it.isPermissionPromptInFlight) {
+                        null
+                    } else {
+                        PERMISSION_DENIED_MESSAGE
+                    }
                 )
             }
         } else {
@@ -290,9 +312,13 @@ class GuidanceViewModel(
         captureJob = scope.launch {
             when (val captureResult = cameraCaptureGateway.captureAndProcess()) {
                 is GuidanceResult.Failure -> {
-                    resolveLocationUseCase.diagnosticsLogger.logFailure("camera_capture", captureResult.error)
+                    resolveLocationUseCase.diagnosticsLogger.logFailure(
+                        "camera_capture",
+                        captureResult.error
+                    )
                     mutableUiState.update {
-                        it.copy(isCameraFrameVisible = false).withResolutionFailure(captureResult.error)
+                        it.copy(isCameraFrameVisible = false)
+                            .withResolutionFailure(captureResult.error)
                     }
                 }
                 is GuidanceResult.Success -> {
@@ -367,6 +393,44 @@ class GuidanceViewModel(
 
     companion object {
         const val PERMISSION_DENIED_MESSAGE = "you havent granted permission"
+    }
+}
+
+/**
+ * Records that the system runtime permission dialog is actively in flight so no premature
+ * `"you havent granted permission"` banner renders behind the OS prompt (`rc2-gold-review-hardening` Scenario 1).
+ */
+fun GuidanceViewModel.onPermissionPromptStarted(
+    hasCameraPermission: Boolean = false,
+    hasLocationPermission: Boolean = false
+) {
+    mutableUiState.update { current ->
+        current.copy(
+            hasCameraPermission = hasCameraPermission,
+            hasLocationPermission = hasLocationPermission,
+            isPermissionPromptInFlight = true,
+            permissionMessage = null,
+            isCameraFrameVisible = false
+        )
+    }
+}
+
+/**
+ * Toggles deliberate visibility of exact latitude/longitude coordinates and persists the user's
+ * preference in [SecurePreferencesStore] (`rc2-gold-review-hardening` Scenario 6).
+ */
+fun GuidanceViewModel.toggleExactCoordinates() {
+    val nextVisible = !mutableUiState.value.showExactCoordinates
+    setShowExactCoordinates(nextVisible)
+}
+
+/**
+ * Sets deliberate visibility of exact latitude/longitude coordinates and persists the flag.
+ */
+fun GuidanceViewModel.setShowExactCoordinates(visible: Boolean) {
+    mutableUiState.update { it.copy(showExactCoordinates = visible) }
+    scope.launch {
+        preferencesStore.setShowExactCoordinates(visible)
     }
 }
 
@@ -450,7 +514,10 @@ private suspend fun executeFindMeFlow(
                 what3wordsApiKey = what3wordsKey,
                 orientation = ctx.orientationProvider(),
                 latestMotionProvider = {
-                    MotionSample(speedMps = null, headingDegrees = ctx.orientationProvider().azimuthDegrees)
+                    MotionSample(
+                        speedMps = null,
+                        headingDegrees = ctx.orientationProvider().azimuthDegrees
+                    )
                 },
                 onLocalGpsReady = { gpsAnchored ->
                     ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
@@ -485,7 +552,10 @@ private suspend fun executeCapturedPhotoFlow(
                 what3wordsApiKey = keys.second,
                 orientation = ctx.orientationProvider(),
                 latestMotionProvider = {
-                    MotionSample(speedMps = null, headingDegrees = ctx.orientationProvider().azimuthDegrees)
+                    MotionSample(
+                        speedMps = null,
+                        headingDegrees = ctx.orientationProvider().azimuthDegrees
+                    )
                 },
                 onLocalGpsReady = { gpsAnchored ->
                     ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }

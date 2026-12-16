@@ -53,12 +53,19 @@ class TinkDataStorePreferencesStore internal constructor(
 
     private val installIdMutex = Mutex()
 
-    override val consentGrantedFlow: Flow<Boolean> = observeEncryptedKey(KEY_CONSENT_GRANTED)
-        .map { it == "true" }
+    override val consentGrantedFlow: Flow<Boolean> =
+        dataStore.observeEncryptedKey(cipher, KEY_CONSENT_GRANTED, ioDispatcher)
+            .map { it == "true" }
 
-    override val geminiApiKeyFlow: Flow<String?> = observeEncryptedKey(KEY_GEMINI_API_KEY)
+    override val geminiApiKeyFlow: Flow<String?> =
+        dataStore.observeEncryptedKey(cipher, KEY_GEMINI_API_KEY, ioDispatcher)
 
-    override val what3wordsApiKeyFlow: Flow<String?> = observeEncryptedKey(KEY_WHAT3WORDS_API_KEY)
+    override val what3wordsApiKeyFlow: Flow<String?> =
+        dataStore.observeEncryptedKey(cipher, KEY_WHAT3WORDS_API_KEY, ioDispatcher)
+
+    override val showExactCoordinatesFlow: Flow<Boolean> =
+        dataStore.observeEncryptedKey(cipher, KEY_SHOW_EXACT_COORDINATES, ioDispatcher)
+            .map { it == "true" }
 
     override suspend fun setConsentGranted(granted: Boolean) {
         withContext(ioDispatcher) {
@@ -70,19 +77,32 @@ class TinkDataStorePreferencesStore internal constructor(
     }
 
     override suspend fun setGeminiApiKey(apiKey: String?) {
-        writeByokKeyAndResetLatch(
+        dataStore.writeByokKeyAndResetLatch(
+            cipher = cipher,
             secretKey = KEY_GEMINI_API_KEY,
             rawValue = apiKey,
-            channel = QuotaChannel.GEMINI_SPATIAL
+            channel = QuotaChannel.GEMINI_SPATIAL,
+            ioDispatcher = ioDispatcher
         )
     }
 
     override suspend fun setWhat3wordsApiKey(apiKey: String?) {
-        writeByokKeyAndResetLatch(
+        dataStore.writeByokKeyAndResetLatch(
+            cipher = cipher,
             secretKey = KEY_WHAT3WORDS_API_KEY,
             rawValue = apiKey,
-            channel = QuotaChannel.WHAT3WORDS
+            channel = QuotaChannel.WHAT3WORDS,
+            ioDispatcher = ioDispatcher
         )
+    }
+
+    override suspend fun setShowExactCoordinates(visible: Boolean) {
+        withContext(ioDispatcher) {
+            val encrypted = cipher.encrypt(visible.toString(), KEY_SHOW_EXACT_COORDINATES.name)
+            dataStore.edit { prefs ->
+                prefs[KEY_SHOW_EXACT_COORDINATES] = encrypted
+            }
+        }
     }
 
     override suspend fun getOrCreateInstallId(): String = withContext(ioDispatcher) {
@@ -136,42 +156,49 @@ class TinkDataStorePreferencesStore internal constructor(
         }
     }
 
-    private fun observeEncryptedKey(key: Preferences.Key<String>): Flow<String?> = dataStore.data
-        .catch { exception ->
-            if (exception is IOException) emit(emptyPreferences()) else throw exception
-        }
-        .map { prefs ->
-            dataStore.decryptOrRemoveKey(cipher, key, prefs[key])
-        }
-        .flowOn(ioDispatcher)
-
-    private suspend fun writeByokKeyAndResetLatch(
-        secretKey: Preferences.Key<String>,
-        rawValue: String?,
-        channel: QuotaChannel
-    ) {
-        withContext(ioDispatcher) {
-            val normalized = rawValue?.trim()?.takeIf { it.isNotEmpty() }
-            val latchKey = QuotaLatchCodec.preferenceKeyFor(channel)
-            val defaultLatch = QuotaWarningLatch(channel = channel)
-            val encryptedLatch = cipher.encrypt(QuotaLatchCodec.encode(defaultLatch), latchKey.name)
-            val encryptedSecret = normalized?.let { cipher.encrypt(it, secretKey.name) }
-            dataStore.edit { prefs ->
-                if (encryptedSecret == null) {
-                    prefs.remove(secretKey)
-                } else {
-                    prefs[secretKey] = encryptedSecret
-                }
-                prefs[latchKey] = encryptedLatch
-            }
-        }
-    }
-
     private companion object {
         val KEY_CONSENT_GRANTED = stringPreferencesKey("consent_granted_enc")
         val KEY_GEMINI_API_KEY = stringPreferencesKey("gemini_api_key_enc")
         val KEY_WHAT3WORDS_API_KEY = stringPreferencesKey("what3words_api_key_enc")
         val KEY_INSTALL_ID = stringPreferencesKey("install_id_enc")
+        val KEY_SHOW_EXACT_COORDINATES = stringPreferencesKey("show_exact_coordinates_enc")
+    }
+}
+
+private fun DataStore<Preferences>.observeEncryptedKey(
+    cipher: ValueCipher,
+    key: Preferences.Key<String>,
+    ioDispatcher: CoroutineDispatcher
+): Flow<String?> = data
+    .catch { exception ->
+        if (exception is IOException) emit(emptyPreferences()) else throw exception
+    }
+    .map { prefs ->
+        decryptOrRemoveKey(cipher, key, prefs[key])
+    }
+    .flowOn(ioDispatcher)
+
+private suspend fun DataStore<Preferences>.writeByokKeyAndResetLatch(
+    cipher: ValueCipher,
+    secretKey: Preferences.Key<String>,
+    rawValue: String?,
+    channel: QuotaChannel,
+    ioDispatcher: CoroutineDispatcher
+) {
+    withContext(ioDispatcher) {
+        val normalized = rawValue?.trim()?.takeIf { it.isNotEmpty() }
+        val latchKey = QuotaLatchCodec.preferenceKeyFor(channel)
+        val defaultLatch = QuotaWarningLatch(channel = channel)
+        val encryptedLatch = cipher.encrypt(QuotaLatchCodec.encode(defaultLatch), latchKey.name)
+        val encryptedSecret = normalized?.let { cipher.encrypt(it, secretKey.name) }
+        edit { prefs ->
+            if (encryptedSecret == null) {
+                prefs.remove(secretKey)
+            } else {
+                prefs[secretKey] = encryptedSecret
+            }
+            prefs[latchKey] = encryptedLatch
+        }
     }
 }
 

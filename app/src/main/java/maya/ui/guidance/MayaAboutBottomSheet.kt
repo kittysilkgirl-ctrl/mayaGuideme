@@ -44,8 +44,28 @@ private const val SECTION_SPACING_DP = 10
 private const val CLOSE_TOP_SPACER_DP = 16
 
 /**
- * Pure-black (`#000000`) Material 3 methodology, attribution, and credits modal bottom sheet
- * for Maya Guide Me.
+ * Verifiable About & Privacy disclosure copy constants (`rc2-gold-review-hardening` Scenarios 4 & 5).
+ */
+object MayaAboutCopy {
+    const val METHODOLOGY_SUMMARY =
+        "Take your time. Spatial grounding blends local GPS, IMU compass heading, OpenStreetMap " +
+            "forward-cone landmarks, optional 768px high-pass visual frames, and optional " +
+            "what3words 3-word enrichment with automatic local sensor fallback."
+    const val PRIVACY_AND_STORAGE_DISCLOSURE =
+        "Privacy & storage: Raw colour photos are never stored or uploaded. During optional cloud " +
+            "spatial checks, only an ephemeral 768px black-and-white high-pass edge frame, " +
+            "coordinates, and compass bearing are sent over HTTPS. maya-spatial-edge does not write " +
+            "user frames or coordinates to a database; standard infrastructure request logs, " +
+            "third-party API processing (Gemini, what3words, Overpass) during cloud checks, OS crash " +
+            "telemetry, and local on-device OpenStreetMap tile caches apply."
+    const val SAFETY_BOUNDARY =
+        "Non-emergency boundary: Maya Guide Me is a supplementary orientation aid, not an emergency " +
+            "or life-safety service. Always contact local emergency services directly in an emergency."
+}
+
+/**
+ * Pure-black (`#000000`) Material 3 methodology, privacy disclosure, attribution, and credits
+ * modal bottom sheet for Maya Guide Me.
  *
  * Supports swipe-down dismissal, system Back dismissal, and an explicit pinned **Close** CTA
  * above [Modifier.navigationBarsPadding].
@@ -96,33 +116,23 @@ private fun AboutSheetScrollableBody(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(SECTION_SPACING_DP.dp)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.maya_luminous_butterfly),
-            contentDescription = "Maya Guide Me luminous butterfly emblem",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(BUTTERFLY_IMAGE_SIZE_DP.dp)
-                .clip(RoundedCornerShape(BUTTERFLY_CORNER_DP.dp))
-        )
+        AboutSheetEmblemHeader()
         Text(
-            text = "Maya Guide Me",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color(PURE_WHITE_HEX),
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = "Three Sisters · Created by Skye Chloe Martin",
-            style = MaterialTheme.typography.titleSmall,
-            color = Color(ACCENT_PINK_HEX),
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = "Spatial grounding blends local GPS, IMU compass heading, OpenStreetMap " +
-                "forward-cone landmarks, optional 768px high-pass visual frames, and optional " +
-                "what3words 3-word enrichment with automatic offline fallback.",
+            text = MayaAboutCopy.METHODOLOGY_SUMMARY,
             style = MaterialTheme.typography.bodyMedium,
             color = Color(PURE_WHITE_HEX),
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = MayaAboutCopy.PRIVACY_AND_STORAGE_DISCLOSURE,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(MUTED_WHITE_HEX),
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = MayaAboutCopy.SAFETY_BOUNDARY,
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(MUTED_WHITE_HEX),
             textAlign = TextAlign.Center
         )
         Text(
@@ -145,4 +155,29 @@ private fun AboutSheetScrollableBody(modifier: Modifier = Modifier) {
             textAlign = TextAlign.Center
         )
     }
+}
+
+@Composable
+private fun AboutSheetEmblemHeader() {
+    Image(
+        painter = painterResource(id = R.drawable.maya_luminous_butterfly),
+        contentDescription = "Maya Guide Me luminous butterfly emblem",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+            .size(BUTTERFLY_IMAGE_SIZE_DP.dp)
+            .clip(RoundedCornerShape(BUTTERFLY_CORNER_DP.dp))
+    )
+    Text(
+        text = "Maya Guide Me",
+        style = MaterialTheme.typography.headlineSmall,
+        fontWeight = FontWeight.Bold,
+        color = Color(PURE_WHITE_HEX),
+        textAlign = TextAlign.Center
+    )
+    Text(
+        text = "Three Sisters · Created by Skye Chloe Martin",
+        style = MaterialTheme.typography.titleSmall,
+        color = Color(ACCENT_PINK_HEX),
+        textAlign = TextAlign.Center
+    )
 }

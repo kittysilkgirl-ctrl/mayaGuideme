@@ -22,6 +22,7 @@ import org.junit.Test
 
 /**
  * BDD and TDD tests for [OnboardingViewModel] mapped 1:1 to
+ * `okf/.okf/requirements/rc2-gold-review-hardening.yaml` (Scenarios 1 & 2) and
  * `okf/.okf/requirements/first-run-consent-and-api-keys.yaml`.
  */
 class OnboardingViewModelTest {
@@ -39,10 +40,10 @@ class OnboardingViewModelTest {
     }
 
     /**
-     * Requirement: first-run-consent-and-api-keys / Scenario 1 (shows-mandatory-telemetry-consent-dialog).
+     * Requirement: rc2-gold-review-hardening / Scenario 1 (ConsentRequired initial state).
      */
     @Test
-    fun `first run without consent displays mandatory consent dialog and blocks main screen`() {
+    fun `first run without consent enters ConsentRequired step and blocks main screen`() {
         // Given
         val store = InMemorySecurePreferencesStore(initialConsentGranted = false)
 
@@ -51,6 +52,7 @@ class OnboardingViewModelTest {
         val state = viewModel.uiState.value
 
         // Then
+        assertEquals(OnboardingStep.ConsentRequired, state.step)
         assertFalse(state.isLoading)
         assertFalse(state.consentGranted)
         assertTrue(state.showConsentDialog)
@@ -59,25 +61,37 @@ class OnboardingViewModelTest {
     }
 
     /**
-     * Requirement: first-run-consent-and-api-keys / Scenario 2 (accept-consent-and-proceed-to-api-key-setup).
+     * Requirement: rc2-gold-review-hardening / Scenario 1
+     * (calm-sequential-first-run-without-byok-interruption: ConsentRequired -> PermissionRequest -> Ready).
      */
     @Test
-    fun `accepting consent persists consentGranted true and opens optional BYOK setup`() = runBlocking {
-        // Given
-        val store = InMemorySecurePreferencesStore(initialConsentGranted = false)
-        val viewModel = OnboardingViewModel(store, testScope)
+    fun `Scenario 1 accepting consent closes dialog without BYOK and advances sequentially to Ready`() =
+        runBlocking {
+            // Given
+            val store = InMemorySecurePreferencesStore(initialConsentGranted = false)
+            val viewModel = OnboardingViewModel(store, testScope)
+            assertEquals(OnboardingStep.ConsentRequired, viewModel.uiState.value.step)
 
-        // When
-        viewModel.acceptConsent()
-        val state = viewModel.uiState.value
+            // When: user reads and agrees to the mandatory telemetry consent dialog
+            viewModel.acceptConsent()
+            val afterConsent = viewModel.uiState.value
 
-        // Then
-        assertTrue(store.consentGrantedFlow.first())
-        assertTrue(state.consentGranted)
-        assertFalse(state.showConsentDialog)
-        assertTrue(state.showByokSetup)
-        assertFalse(state.shouldExitApp)
-    }
+            // Then: consent persisted, consent dialog closed, step is PermissionRequest, NO BYOK dialog!
+            assertTrue(store.consentGrantedFlow.first())
+            assertTrue(afterConsent.consentGranted)
+            assertFalse(afterConsent.showConsentDialog)
+            assertFalse(afterConsent.showByokSetup)
+            assertEquals(OnboardingStep.PermissionRequest, afterConsent.step)
+            assertFalse(afterConsent.shouldExitApp)
+
+            // When: runtime permission check/prompt finishes on host Activity
+            viewModel.onRuntimePermissionsResolved()
+            val readyState = viewModel.uiState.value
+
+            // Then: advances to Ready with zero BYOK interruption
+            assertEquals(OnboardingStep.Ready, readyState.step)
+            assertFalse(readyState.showByokSetup)
+        }
 
     /**
      * Requirement: first-run-consent-and-api-keys / Scenario 3 (decline-consent-blocks-application).
@@ -101,49 +115,55 @@ class OnboardingViewModelTest {
     }
 
     /**
-     * Requirement: first-run-consent-and-api-keys / Scenario 4 (skip-optional-api-keys-uses-defaults).
+     * Requirement: rc2-gold-review-hardening / Scenario 2 (Settings BYOK cancel/skip leaves defaults).
      */
     @Test
-    fun `skipping optional BYOK keys closes setup and leaves keys null for defaults`() = runBlocking {
-        // Given
-        val store = InMemorySecurePreferencesStore(initialConsentGranted = false)
-        val viewModel = OnboardingViewModel(store, testScope)
-        viewModel.acceptConsent()
+    fun `cancelling Settings BYOK modal closes setup and leaves keys null for managed edge defaults`() =
+        runBlocking {
+            // Given
+            val store = InMemorySecurePreferencesStore(initialConsentGranted = true)
+            val viewModel = OnboardingViewModel(store, testScope)
+            viewModel.onRuntimePermissionsResolved()
+            viewModel.openByokSettings()
+            assertTrue(viewModel.uiState.value.showByokSetup)
 
-        // When
-        viewModel.skipByokSetup()
-        val state = viewModel.uiState.value
+            // When
+            viewModel.skipByokSetup()
+            val state = viewModel.uiState.value
 
-        // Then
-        assertTrue(state.consentGranted)
-        assertFalse(state.showByokSetup)
-        assertNull(state.geminiApiKey)
-        assertNull(state.what3wordsApiKey)
-        assertNull(store.geminiApiKeyFlow.first())
-        assertNull(store.what3wordsApiKeyFlow.first())
-    }
+            // Then
+            assertTrue(state.consentGranted)
+            assertFalse(state.showByokSetup)
+            assertNull(state.geminiApiKey)
+            assertNull(state.what3wordsApiKey)
+            assertNull(store.geminiApiKeyFlow.first())
+            assertNull(store.what3wordsApiKeyFlow.first())
+        }
 
     /**
-     * Requirement: first-run-consent-and-api-keys / Scenario 5 (configure-optional-api-keys).
+     * Requirement: rc2-gold-review-hardening / Scenario 2 (byok-api-keys-configured-exclusively-in-settings).
      */
     @Test
-    fun `saving optional BYOK keys trims and persists keys then closes BYOK dialog`() = runBlocking {
-        // Given
-        val store = InMemorySecurePreferencesStore(initialConsentGranted = false)
-        val viewModel = OnboardingViewModel(store, testScope)
-        viewModel.acceptConsent()
+    fun `Scenario 2 saving optional BYOK keys from Settings trims persists and closes modal cleanly`() =
+        runBlocking {
+            // Given
+            val store = InMemorySecurePreferencesStore(initialConsentGranted = true)
+            val viewModel = OnboardingViewModel(store, testScope)
+            viewModel.onRuntimePermissionsResolved()
+            viewModel.openByokSettings()
+            assertTrue(viewModel.uiState.value.showByokSetup)
 
-        // When
-        viewModel.saveByokKeys("  my-gemini-key  ", "  my-w3w-key  ")
-        val state = viewModel.uiState.value
+            // When
+            viewModel.saveByokKeys("  my-gemini-key  ", "  my-w3w-key  ")
+            val state = viewModel.uiState.value
 
-        // Then
-        assertEquals("my-gemini-key", state.geminiApiKey)
-        assertEquals("my-w3w-key", state.what3wordsApiKey)
-        assertEquals("my-gemini-key", store.geminiApiKeyFlow.first())
-        assertEquals("my-w3w-key", store.what3wordsApiKeyFlow.first())
-        assertFalse(state.showByokSetup)
-    }
+            // Then
+            assertEquals("my-gemini-key", state.geminiApiKey)
+            assertEquals("my-w3w-key", state.what3wordsApiKey)
+            assertEquals("my-gemini-key", store.geminiApiKeyFlow.first())
+            assertEquals("my-w3w-key", store.what3wordsApiKeyFlow.first())
+            assertFalse(state.showByokSetup)
+        }
 
     @Test
     fun `saving blank BYOK keys clears previously configured keys`() = runBlocking {
@@ -169,7 +189,7 @@ class OnboardingViewModelTest {
     }
 
     @Test
-    fun `returning user with persisted consent skips consent and BYOK dialogs`() {
+    fun `returning user with persisted consent skips consent and BYOK dialogs and enters Ready`() {
         // Given
         val store = InMemorySecurePreferencesStore(
             initialConsentGranted = true,
@@ -179,9 +199,12 @@ class OnboardingViewModelTest {
 
         // When
         val viewModel = OnboardingViewModel(store, testScope)
+        assertEquals(OnboardingStep.PermissionRequest, viewModel.uiState.value.step)
+        viewModel.onRuntimePermissionsResolved()
         val state = viewModel.uiState.value
 
         // Then
+        assertEquals(OnboardingStep.Ready, state.step)
         assertFalse(state.isLoading)
         assertTrue(state.consentGranted)
         assertFalse(state.showConsentDialog)
@@ -208,7 +231,7 @@ class OnboardingViewModelTest {
     }
 
     @Test
-    fun `storage failure during consent persistence surfaces error and keeps consent blocked`() {
+    fun `storage failure during consent persistence surfaces error and keeps ConsentRequired`() {
         // Given
         val failingStore = FailingSecurePreferencesStore()
         val viewModel = OnboardingViewModel(failingStore, testScope)
@@ -218,6 +241,7 @@ class OnboardingViewModelTest {
         val stateAfterError = viewModel.uiState.value
 
         // Then
+        assertEquals(OnboardingStep.ConsentRequired, stateAfterError.step)
         assertFalse(stateAfterError.consentGranted)
         assertNotNull(stateAfterError.storageError)
         assertTrue(stateAfterError.showConsentDialog)

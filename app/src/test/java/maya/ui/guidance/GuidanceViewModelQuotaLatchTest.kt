@@ -133,7 +133,7 @@ class GuidanceViewModelQuotaLatchTest {
             vm1.onTakePicture()
             val firstState = vm1.uiState.value
 
-            // Then (Scenario 4): GPS, IMU, OSM, VIS green; W3W amber with lat/lon; dialog pops once
+            // Then (Scenario 4 + RC2 Scenario 6): GPS, IMU, OSM, VIS green; W3W amber; raw coords hidden
             val tiles1 = firstState.methodologyTilesAt(clock.nowEpochMs())
                 .associate { it.id to it.health }
             assertEquals(MethodologyHealth.ACTIVE, tiles1[MethodologyTileId.GPS])
@@ -141,7 +141,11 @@ class GuidanceViewModelQuotaLatchTest {
             assertEquals(MethodologyHealth.ACTIVE, tiles1[MethodologyTileId.OSM])
             assertEquals(MethodologyHealth.ACTIVE, tiles1[MethodologyTileId.VIS])
             assertEquals(MethodologyHealth.STANDBY_OR_FALLBACK, tiles1[MethodologyTileId.W3W])
-            assertEquals("51.75480, -1.25440", firstState.secondaryLocationReadout)
+            assertNull(firstState.secondaryLocationReadout)
+            vm1.toggleExactCoordinates()
+            assertEquals("51.75480, -1.25440", vm1.uiState.value.secondaryLocationReadout)
+            vm1.toggleExactCoordinates()
+            assertNull(vm1.uiState.value.secondaryLocationReadout)
             assertEquals(
                 QuotaLatchStatus.EXHAUSTED_NOTIFIED,
                 store.getQuotaWarningLatch(QuotaChannel.WHAT3WORDS).status

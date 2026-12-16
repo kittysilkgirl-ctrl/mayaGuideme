@@ -61,9 +61,12 @@ import maya.ui.guidance.GuidanceScreenCallbacks
 import maya.ui.guidance.GuidanceViewModel
 import maya.ui.guidance.dismissAboutSheet
 import maya.ui.guidance.dismissQuotaDialog
+import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
+import maya.ui.guidance.toggleExactCoordinates
 import maya.ui.onboarding.ByokApiKeysDialog
 import maya.ui.onboarding.ByokFormValues
+import maya.ui.onboarding.OnboardingStep
 import maya.ui.onboarding.OnboardingViewModel
 import maya.ui.onboarding.TelemetryConsentDialog
 import maya.ui.theme.MayaTheme
@@ -73,8 +76,9 @@ import maya.ui.theme.MayaTheme
  *
  * Configures high-contrast dark status bar icons (`isAppearanceLightStatusBars = true`) over the
  * light OSMDroid map, executes cold-start temporary cache cleanup once per process, applies
- * [MayaTheme], enforces the hard `consentGranted` gate via [OnboardingViewModel], and wires
- * hosted `maya-spatial-edge` reconciliation alongside local sensor providers.
+ * [MayaTheme], enforces the calm sequential [OnboardingStep] state machine (`ConsentRequired ->
+ * PermissionRequest -> Ready`) via [OnboardingViewModel], and wires hosted `maya-spatial-edge`
+ * reconciliation alongside local sensor providers.
  */
 class MainActivity : ComponentActivity() {
 
@@ -169,12 +173,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    /**
-     * Enables edge-to-edge with dark status bar icons (`isAppearanceLightStatusBars = true`),
-     * sweeps leftover ephemeral capture artifacts on cold start, and mounts the Compose UI root.
-     *
-     * Hardware/UI-verified on Pixel 8 Pro.
-     */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -197,10 +195,11 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Root Compose coordinator enforcing the mandatory consent gate before mounting [GuidanceScreen]
- * or requesting runtime Camera/Location permissions.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
+ * Root Compose coordinator rendering strictly one onboarding step at a time:
+ * 1. [OnboardingStep.Loading]: neutral progress indicator.
+ * 2. [OnboardingStep.ConsentRequired]: mandatory [TelemetryConsentDialog] only (zero permission or BYOK prompts).
+ * 3. [OnboardingStep.PermissionRequest] / [OnboardingStep.Ready]: [ConsentedGuidanceHost] with zero
+ *    duplicate or stacked dialogs behind system runtime permission prompts.
  */
 @Composable
 private fun MayaAppRoot(
@@ -221,43 +220,30 @@ private fun MayaAppRoot(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        when {
-            onboardingState.isLoading -> OnboardingLoadingScreen()
-            onboardingState.consentGranted -> {
-                ConsentedGuidanceHost(
-                    activity = activity,
-                    guidanceViewModel = guidanceViewModel,
-                    cameraCaptureService = cameraCaptureService,
-                    isByokDialogOpen = onboardingState.showByokSetup,
-                    onOpenByokSettings = onboardingViewModel::openByokSettings
-                )
-                if (onboardingState.showByokSetup) {
-                    ByokApiKeysDialog(
-                        initialValues = ByokFormValues(
-                            geminiApiKey = onboardingState.geminiApiKey,
-                            what3wordsApiKey = onboardingState.what3wordsApiKey
-                        ),
-                        onSave = { values ->
-                            onboardingViewModel.saveByokKeys(
-                                geminiApiKey = values.geminiApiKey,
-                                what3wordsApiKey = values.what3wordsApiKey
-                            )
-                            guidanceViewModel.onByokSettingsClosed()
-                        },
-                        onSkip = {
-                            onboardingViewModel.skipByokSetup()
-                            guidanceViewModel.onByokSettingsClosed()
-                        }
+        when (onboardingState.step) {
+            OnboardingStep.Loading -> OnboardingLoadingScreen()
+            OnboardingStep.ConsentRequired -> {
+                if (onboardingState.showConsentDialog) {
+                    TelemetryConsentDialog(
+                        onAgree = onboardingViewModel::acceptConsent,
+                        onDecline = onboardingViewModel::declineConsent
                     )
                 }
             }
-        }
-
-        if (onboardingState.showConsentDialog) {
-            TelemetryConsentDialog(
-                onAgree = onboardingViewModel::acceptConsent,
-                onDecline = onboardingViewModel::declineConsent
-            )
+            OnboardingStep.PermissionRequest,
+            OnboardingStep.Ready -> {
+                ConsentedGuidanceHost(
+                    activity = activity,
+                    onboardingViewModel = onboardingViewModel,
+                    guidanceViewModel = guidanceViewModel,
+                    cameraCaptureService = cameraCaptureService
+                )
+                SettingsByokModalHost(
+                    onboardingState = onboardingState,
+                    onboardingViewModel = onboardingViewModel,
+                    guidanceViewModel = guidanceViewModel
+                )
+            }
         }
 
         onboardingState.storageError?.let { errorMessage ->
@@ -267,6 +253,32 @@ private fun MayaAppRoot(
             )
         }
     }
+}
+
+@Composable
+private fun SettingsByokModalHost(
+    onboardingState: maya.ui.onboarding.OnboardingUiState,
+    onboardingViewModel: OnboardingViewModel,
+    guidanceViewModel: GuidanceViewModel
+) {
+    if (!onboardingState.showByokSetup || onboardingState.step != OnboardingStep.Ready) return
+    ByokApiKeysDialog(
+        initialValues = ByokFormValues(
+            geminiApiKey = onboardingState.geminiApiKey,
+            what3wordsApiKey = onboardingState.what3wordsApiKey
+        ),
+        onSave = { values ->
+            onboardingViewModel.saveByokKeys(
+                geminiApiKey = values.geminiApiKey,
+                what3wordsApiKey = values.what3wordsApiKey
+            )
+            guidanceViewModel.onByokSettingsClosed()
+        },
+        onSkip = {
+            onboardingViewModel.skipByokSetup()
+            guidanceViewModel.onByokSettingsClosed()
+        }
+    )
 }
 
 @Composable
@@ -300,20 +312,18 @@ private fun StorageErrorDialog(
 }
 
 /**
- * Post-consent host coordinating Android 12+ runtime permission synchronization
- * (`CAMERA` + `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION`) and forwarding user intents
- * to [GuidanceViewModel].
- *
- * Hardware/UI-verified on Pixel 8 Pro.
+ * Post-consent host coordinating calm sequential Android runtime permission requests
+ * (`CAMERA` + `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION`) without flashing premature
+ * permission-denied banners while the system dialog is active.
  */
 @Composable
 private fun ConsentedGuidanceHost(
     activity: ComponentActivity,
+    onboardingViewModel: OnboardingViewModel,
     guidanceViewModel: GuidanceViewModel,
-    cameraCaptureService: CameraCaptureService,
-    isByokDialogOpen: Boolean,
-    onOpenByokSettings: () -> Unit
+    cameraCaptureService: CameraCaptureService
 ) {
+    val onboardingState by onboardingViewModel.uiState.collectAsState()
     val guidanceState by guidanceViewModel.uiState.collectAsState()
     var hasPromptedOnLaunch by remember { mutableStateOf(false) }
 
@@ -321,49 +331,35 @@ private fun ConsentedGuidanceHost(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         reportPermissionResult(activity, results, guidanceViewModel)
+        onboardingViewModel.onRuntimePermissionsResolved()
     }
 
     SyncGuidancePermissionsEffect(
         activity = activity,
         config = PermissionSyncConfig(
-            isByokDialogOpen = isByokDialogOpen,
+            onboardingStep = onboardingState.step,
+            isByokDialogOpen = onboardingState.showByokSetup,
             hasPromptedOnLaunch = hasPromptedOnLaunch,
+            isPromptInFlight = guidanceState.isPermissionPromptInFlight,
             isPermanentlyDenied = guidanceState.isPermissionPermanentlyDenied
         ),
-        onMarkPrompted = { hasPromptedOnLaunch = true },
-        onLaunchRequest = { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
+        actions = PermissionSyncActions(
+            onMarkPrompted = { hasPromptedOnLaunch = true },
+            onLaunchRequest = { cameraGranted, locationGranted ->
+                guidanceViewModel.onPermissionPromptStarted(cameraGranted, locationGranted)
+                permissionLauncher.launch(REQUIRED_PERMISSIONS)
+            },
+            onPermissionsAlreadyResolved = onboardingViewModel::onRuntimePermissionsResolved
+        ),
         guidanceViewModel = guidanceViewModel
     )
 
-    val callbacks = remember(guidanceViewModel, onOpenByokSettings, permissionLauncher, guidanceState) {
-        GuidanceScreenCallbacks(
-            onFindMeClick = {
-                guidanceViewModel.onFindMeClick()
-                if (!guidanceState.hasLocationPermission) {
-                    permissionLauncher.launch(REQUIRED_PERMISSIONS)
-                }
-            },
-            onOpenCameraClick = {
-                guidanceViewModel.openCameraFrame()
-                if (!guidanceState.hasRequiredPermissions) {
-                    permissionLauncher.launch(REQUIRED_PERMISSIONS)
-                }
-            },
-            onTakePicture = guidanceViewModel::onTakePicture,
-            onDismissCamera = guidanceViewModel::dismissCameraFrame,
-            onCameraBindError = guidanceViewModel::onCameraBindFailed,
-            onDismissError = guidanceViewModel::dismissErrorDialog,
-            onDismissQuota = guidanceViewModel::dismissQuotaDialog,
-            onOpenByokSettings = onOpenByokSettings,
-            onDismissQuotaWarning = guidanceViewModel::onQuotaWarningDismissed,
-            onQuotaWarningOpenSettings = {
-                guidanceViewModel.onQuotaWarningOpenSettings()
-                onOpenByokSettings()
-            },
-            onOpenAboutSheet = guidanceViewModel::openAboutSheet,
-            onDismissAboutSheet = guidanceViewModel::dismissAboutSheet
-        )
-    }
+    val callbacks = buildGuidanceCallbacks(
+        guidanceState = guidanceState,
+        guidanceViewModel = guidanceViewModel,
+        onOpenByokSettings = onboardingViewModel::openByokSettings,
+        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) }
+    )
 
     GuidanceScreen(
         uiState = guidanceState,
@@ -372,43 +368,103 @@ private fun ConsentedGuidanceHost(
     )
 }
 
+@Composable
+private fun buildGuidanceCallbacks(
+    guidanceState: maya.ui.guidance.GuidanceUiState,
+    guidanceViewModel: GuidanceViewModel,
+    onOpenByokSettings: () -> Unit,
+    onRequestPermissions: () -> Unit
+): GuidanceScreenCallbacks = remember(guidanceViewModel, onOpenByokSettings, onRequestPermissions, guidanceState) {
+    GuidanceScreenCallbacks(
+        onFindMeClick = {
+            if (!guidanceState.hasLocationPermission) {
+                guidanceViewModel.onPermissionPromptStarted(guidanceState.hasCameraPermission, false)
+                onRequestPermissions()
+            } else {
+                guidanceViewModel.onFindMeClick()
+            }
+        },
+        onOpenCameraClick = {
+            if (!guidanceState.hasRequiredPermissions) {
+                guidanceViewModel.onPermissionPromptStarted(
+                    hasCameraPermission = guidanceState.hasCameraPermission,
+                    hasLocationPermission = guidanceState.hasLocationPermission
+                )
+                onRequestPermissions()
+            } else {
+                guidanceViewModel.openCameraFrame()
+            }
+        },
+        onTakePicture = guidanceViewModel::onTakePicture,
+        onDismissCamera = guidanceViewModel::dismissCameraFrame,
+        onCameraBindError = guidanceViewModel::onCameraBindFailed,
+        onDismissError = guidanceViewModel::dismissErrorDialog,
+        onDismissQuota = guidanceViewModel::dismissQuotaDialog,
+        onOpenByokSettings = onOpenByokSettings,
+        onDismissQuotaWarning = guidanceViewModel::onQuotaWarningDismissed,
+        onQuotaWarningOpenSettings = {
+            guidanceViewModel.onQuotaWarningOpenSettings()
+            onOpenByokSettings()
+        },
+        onToggleExactCoordinates = guidanceViewModel::toggleExactCoordinates,
+        onOpenAboutSheet = guidanceViewModel::openAboutSheet,
+        onDismissAboutSheet = guidanceViewModel::dismissAboutSheet
+    )
+}
+
 private data class PermissionSyncConfig(
+    val onboardingStep: OnboardingStep,
     val isByokDialogOpen: Boolean,
     val hasPromptedOnLaunch: Boolean,
+    val isPromptInFlight: Boolean,
     val isPermanentlyDenied: Boolean
+)
+
+private data class PermissionSyncActions(
+    val onMarkPrompted: () -> Unit,
+    val onLaunchRequest: (Boolean, Boolean) -> Unit,
+    val onPermissionsAlreadyResolved: () -> Unit
 )
 
 @Composable
 private fun SyncGuidancePermissionsEffect(
     activity: ComponentActivity,
     config: PermissionSyncConfig,
-    onMarkPrompted: () -> Unit,
-    onLaunchRequest: () -> Unit,
+    actions: PermissionSyncActions,
     guidanceViewModel: GuidanceViewModel
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(config.isByokDialogOpen) {
+    LaunchedEffect(config.onboardingStep, config.isByokDialogOpen) {
         if (config.isByokDialogOpen) return@LaunchedEffect
         val cameraGranted = isPermissionGranted(activity, Manifest.permission.CAMERA)
         val locationGranted = hasAnyLocationPermission(activity)
-        guidanceViewModel.onPermissionsUpdated(cameraGranted, locationGranted, isPermanentlyDenied = false)
-        if (!(cameraGranted && locationGranted) && !config.hasPromptedOnLaunch) {
-            onMarkPrompted()
-            onLaunchRequest()
+        if (cameraGranted && locationGranted) {
+            guidanceViewModel.onPermissionsUpdated(
+                hasCameraPermission = true,
+                hasLocationPermission = true,
+                isPermanentlyDenied = false
+            )
+            actions.onPermissionsAlreadyResolved()
+        } else if (!config.hasPromptedOnLaunch) {
+            actions.onMarkPrompted()
+            actions.onLaunchRequest(cameraGranted, locationGranted)
         }
     }
 
-    DisposableEffect(lifecycleOwner, config.isByokDialogOpen) {
+    DisposableEffect(lifecycleOwner, config.isByokDialogOpen, config.isPromptInFlight) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && !config.isByokDialogOpen) {
+            if (event == Lifecycle.Event.ON_RESUME && !config.isByokDialogOpen && !config.isPromptInFlight) {
                 val cameraGranted = isPermissionGranted(activity, Manifest.permission.CAMERA)
                 val locationGranted = hasAnyLocationPermission(activity)
-                guidanceViewModel.onPermissionsUpdated(
-                    hasCameraPermission = cameraGranted,
-                    hasLocationPermission = locationGranted,
-                    isPermanentlyDenied = config.isPermanentlyDenied && !(cameraGranted && locationGranted)
-                )
+                val allGranted = cameraGranted && locationGranted
+                if (allGranted || config.hasPromptedOnLaunch) {
+                    guidanceViewModel.onPermissionsUpdated(
+                        hasCameraPermission = cameraGranted,
+                        hasLocationPermission = locationGranted,
+                        isPermanentlyDenied = config.isPermanentlyDenied && !allGranted
+                    )
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

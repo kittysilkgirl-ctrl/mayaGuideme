@@ -151,11 +151,18 @@ class GuidanceViewModelTest {
         viewModel.onFindMeClick()
         val state = viewModel.uiState.value
 
-        // Then: map centers immediately on GPS fix without waiting for camera or AI
+        // Then: map centers immediately on GPS fix without exposing raw coordinates by default
         assertNotNull(state.resolvedLocation)
-        assertEquals("51.75200, -1.25770", state.secondaryLocationReadout)
+        assertNull(state.secondaryLocationReadout)
+        assertNull(state.visibleExactCoordinates)
         assertTrue(state.mapCenterTrigger > 0L)
         assertFalse(state.isCameraFrameVisible)
+
+        // And: deliberate toggle reveals and hides exact coordinates
+        viewModel.toggleExactCoordinates()
+        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertNull(viewModel.uiState.value.secondaryLocationReadout)
     }
 
     /**
@@ -184,13 +191,13 @@ class GuidanceViewModelTest {
         viewModel.onTakePicture()
         val inFlight = viewModel.uiState.value
 
-        // Then: live camera closed, 100.dp thumbnail visible, spinner locks UI, AND GPS map anchor is already set!
+        // Then: live camera closed, 100.dp thumbnail visible, spinner locks UI, AND GPS map anchor is set
         assertFalse(inFlight.isCameraFrameVisible)
         assertNotNull(inFlight.capturedThumbnail)
         assertTrue(inFlight.isResolving)
         assertFalse(inFlight.isFindMeEnabled)
         assertNotNull(inFlight.resolvedLocation)
-        assertEquals("51.75200, -1.25770", inFlight.secondaryLocationReadout)
+        assertNull(inFlight.secondaryLocationReadout)
 
         // When: edge responds with resolved landmark street address
         edgeGate.complete(
@@ -208,12 +215,14 @@ class GuidanceViewModelTest {
         )
         val completed = viewModel.uiState.value
 
-        // Then: spinner hidden, map enriched with address, thumbnail dismissed
+        // Then: spinner hidden, map enriched with address, thumbnail dismissed, raw lat/lon hidden by default
         assertFalse(completed.isResolving)
         assertTrue(completed.isFindMeEnabled)
         assertNull(completed.capturedThumbnail)
         assertEquals("High Street, Oxford", completed.visibleStreetAddress)
-        assertEquals("51.75200, -1.25770", completed.secondaryLocationReadout)
+        assertNull(completed.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
     }
 
     /**
@@ -524,7 +533,9 @@ class GuidanceViewModelTest {
         // Then
         assertTrue(state.isOffline)
         assertNotNull(state.resolvedLocation)
-        assertEquals("51.75200, -1.25770", state.secondaryLocationReadout)
+        assertNull(state.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
     }
 
     @Test
@@ -566,14 +577,15 @@ class GuidanceViewModelTest {
         viewModel.onFindMeClick()
         val state = viewModel.uiState.value
 
-        // Then: no-photo snapshot sent, camera stays closed, pin + waypoints updated
+        // Then: no-photo snapshot sent, camera stays closed, pin + waypoints updated, raw coords hidden
         assertNull(receivedImageBase64)
         assertFalse(state.isCameraFrameVisible)
         assertFalse(state.isReconciling)
         assertEquals(maya.domain.reconcile.LocationSource.HOSTED_RECONCILED, state.locationSource)
-        assertEquals("51.75240, -1.25450", state.secondaryLocationReadout)
+        assertNull(state.secondaryLocationReadout)
         assertEquals(1, state.comparableWaypoints.size)
         assertEquals("St Mary's Church", state.comparableWaypoints.first().name)
+        assertEquals("St Mary's Church", state.matchedLandmarkName)
         assertNull(state.errorDialogMessage)
     }
 
@@ -614,7 +626,9 @@ class GuidanceViewModelTest {
         assertFalse(state.isReconciling)
         assertNull(state.capturedThumbnail)
         assertEquals(maya.domain.reconcile.LocationSource.HOSTED_RECONCILED, state.locationSource)
-        assertEquals("51.75300, -1.25500", state.secondaryLocationReadout)
+        assertNull(state.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertEquals("51.75300, -1.25500", viewModel.uiState.value.secondaryLocationReadout)
     }
 
     @Test
@@ -634,9 +648,12 @@ class GuidanceViewModelTest {
         viewModel.onFindMeClick()
         val state = viewModel.uiState.value
 
-        // Then: falls back to RAW_GPS_FALLBACK cleanly with zero crash or scary error dialog
+        // Then: falls back to RAW_GPS_FALLBACK cleanly with zero crash, zero fabricated fields, hidden coords
         assertEquals(maya.domain.reconcile.LocationSource.RAW_GPS_FALLBACK, state.locationSource)
-        assertEquals("51.75200, -1.25770", state.secondaryLocationReadout)
+        assertNull(state.secondaryLocationReadout)
+        assertNull(state.matchedLandmarkName)
+        assertNull(state.confidencePercent)
+        assertNull(state.groundingSentence)
         assertNull(state.errorDialogMessage)
         assertTrue(state.isOffline)
     }

@@ -131,6 +131,15 @@
       "priority": "critical",
       "updated_at": "2026-12-15T22:28:00Z",
       "summary": "Pre-launch production key purge, server-side shared free-tier Gemini/what3words keys on POST /v1/spatial/reconcile, personal BYOK overrides, edge-triggered one-time-per-change 24h quota pop-ups with QuotaClock DI seam, and release/0.1.0 branch isolation."
+    },
+    {
+      "id": "rc2-gold-review-hardening",
+      "path": ".okf/requirements/rc2-gold-review-hardening.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "critical",
+      "updated_at": "2026-12-16T01:48:00Z",
+      "summary": "0.1.0-rc2 Gold-review hardening: deterministic sequential OnboardingStep without first-run BYOK interruption, honest managed-edge/privacy/grounding copy ('Take your time'), default-hidden exact coordinates, and full reconciled grounding result surface vs honest Local GPS fallback."
     }
   ],
   "notes": [

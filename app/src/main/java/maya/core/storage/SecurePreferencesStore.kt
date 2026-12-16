@@ -11,11 +11,11 @@ import maya.domain.quota.QuotaChannel
 import maya.domain.quota.QuotaWarningLatch
 
 /**
- * Contract for securely persisting user consent, anonymous install identifier, per-channel
- * 24-hour quota warning latches, and optional Bring-Your-Own-Key (BYOK) credentials.
+ * Contract for securely persisting user consent, anonymous install identifier, privacy-first
+ * coordinate visibility default, per-channel 24-hour quota warning latches, and optional user-entered
+ * Bring-Your-Own-Key (BYOK) credentials.
  *
- * Exposes observable reactive streams via [Flow] and suspending update functions to allow
- * asynchronous persistence (DataStore + Tink AEAD) without blocking the main/UI thread.
+ * Zero developer or server API keys are compiled into or pre-populated in the Android client.
  */
 interface SecurePreferencesStore {
 
@@ -26,22 +26,19 @@ interface SecurePreferencesStore {
     val what3wordsApiKeyFlow: Flow<String?>
 
     /**
-     * Legacy optional base URL stream retained only as a default null flow for interface compatibility.
+     * Privacy-first coordinate visibility flag (`show_exact_coordinates`). Defaults to `false`
+     * so raw latitude/longitude coordinates are hidden by default.
      */
-    val edgeBaseUrlFlow: Flow<String?>
-        get() = flowOf(null)
-
-    /**
-     * Legacy optional bearer stream retained only as a default null flow for interface compatibility.
-     */
-    val edgeApiKeyFlow: Flow<String?>
-        get() = flowOf(null)
+    val showExactCoordinatesFlow: Flow<Boolean>
+        get() = flowOf(false)
 
     suspend fun setConsentGranted(granted: Boolean)
 
     suspend fun setGeminiApiKey(apiKey: String?)
 
     suspend fun setWhat3wordsApiKey(apiKey: String?)
+
+    suspend fun setShowExactCoordinates(visible: Boolean) = Unit
 
     suspend fun getOrCreateInstallId(): String
 
@@ -50,10 +47,6 @@ interface SecurePreferencesStore {
     suspend fun setQuotaWarningLatch(latch: QuotaWarningLatch)
 
     suspend fun resetQuotaWarningLatch(channel: QuotaChannel)
-
-    suspend fun setEdgeBaseUrl(baseUrl: String?) = Unit
-
-    suspend fun setEdgeApiKey(apiKey: String?) = Unit
 
     suspend fun clear()
 }
@@ -67,8 +60,7 @@ class InMemorySecurePreferencesStore(
     initialGeminiApiKey: String? = null,
     initialWhat3wordsApiKey: String? = null,
     initialInstallId: String? = null,
-    initialEdgeBaseUrl: String? = null,
-    initialEdgeApiKey: String? = null
+    initialShowExactCoordinates: Boolean = false
 ) : SecurePreferencesStore {
 
     private val mutex = Mutex()
@@ -82,11 +74,8 @@ class InMemorySecurePreferencesStore(
     private val _what3wordsApiKey = MutableStateFlow(initialWhat3wordsApiKey?.trim()?.takeIf { it.isNotEmpty() })
     override val what3wordsApiKeyFlow: Flow<String?> = _what3wordsApiKey.asStateFlow()
 
-    private val _edgeBaseUrl = MutableStateFlow(initialEdgeBaseUrl?.trim()?.takeIf { it.isNotEmpty() })
-    override val edgeBaseUrlFlow: Flow<String?> = _edgeBaseUrl.asStateFlow()
-
-    private val _edgeApiKey = MutableStateFlow(initialEdgeApiKey?.trim()?.takeIf { it.isNotEmpty() })
-    override val edgeApiKeyFlow: Flow<String?> = _edgeApiKey.asStateFlow()
+    private val _showExactCoordinates = MutableStateFlow(initialShowExactCoordinates)
+    override val showExactCoordinatesFlow: Flow<Boolean> = _showExactCoordinates.asStateFlow()
 
     private var installId: String? = initialInstallId?.trim()?.takeIf { it.isNotEmpty() }
     private val latches: MutableMap<QuotaChannel, QuotaWarningLatch> = mutableMapOf(
@@ -112,6 +101,10 @@ class InMemorySecurePreferencesStore(
             _what3wordsApiKey.value = normalized
             latches[QuotaChannel.WHAT3WORDS] = QuotaWarningLatch(channel = QuotaChannel.WHAT3WORDS)
         }
+    }
+
+    override suspend fun setShowExactCoordinates(visible: Boolean) {
+        _showExactCoordinates.value = visible
     }
 
     override suspend fun getOrCreateInstallId(): String = mutex.withLock {
@@ -141,21 +134,12 @@ class InMemorySecurePreferencesStore(
         }
     }
 
-    override suspend fun setEdgeBaseUrl(baseUrl: String?) {
-        _edgeBaseUrl.value = baseUrl?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    override suspend fun setEdgeApiKey(apiKey: String?) {
-        _edgeApiKey.value = apiKey?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
     override suspend fun clear() {
         mutex.withLock {
             _consentGranted.value = false
             _geminiApiKey.value = null
             _what3wordsApiKey.value = null
-            _edgeBaseUrl.value = null
-            _edgeApiKey.value = null
+            _showExactCoordinates.value = false
             installId = null
             latches[QuotaChannel.GEMINI_SPATIAL] = QuotaWarningLatch(channel = QuotaChannel.GEMINI_SPATIAL)
             latches[QuotaChannel.WHAT3WORDS] = QuotaWarningLatch(channel = QuotaChannel.WHAT3WORDS)

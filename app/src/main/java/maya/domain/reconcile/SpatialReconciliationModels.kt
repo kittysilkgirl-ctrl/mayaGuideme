@@ -127,6 +127,8 @@ data class ReconciledFix(
     val distanceToDestinationMeters: Float? = null,
     val streetAddress: String? = null,
     val what3words: String? = null,
+    val matchedLandmarkName: String? = null,
+    val groundingSentence: String? = null,
     val quotaStatus: SpatialQuotaStatus? = null,
     val quotaFailure: SpatialQuotaFailure? = null,
     val visualFrameSubmitted: Boolean = false

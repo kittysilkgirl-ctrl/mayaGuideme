@@ -3,7 +3,7 @@ okf_version: "0.1"
 project: "mayaGuideme"
 display_name: "Maya Guide Me"
 status: "active-prototype"
-updated_at: "2026-11-24T22:35:00Z"
+updated_at: "2026-12-16T01:48:00Z"
 source_remote: "gdrive:thinkpad-dev/mayaGuideme/src"
 ---
 
@@ -20,7 +20,7 @@ This `index.md` is the progressive-disclosure entry point for AI collaborators a
 - **Entry Point:** `maya.ui.MainActivity`
 - **Active Hardware Service:** `com.mayaguideme.service.camera.CameraCaptureService`
 - **Sync Bridge:** `~/projects/mayaGuideme` <-> `gdrive:thinkpad-dev/mayaGuideme` via `rclone` + Git `post-commit` hook
-- **Grounding Copy (`strings.xml`):** *"You are safe. Take your time capturing your surroundings."*
+- **Grounding Copy (`strings.xml`):** *"Take your time capturing your surroundings."*
 
 ## Concept Map (Progressive Disclosure)
 | Concept File | Scope | When to Load |
@@ -42,6 +42,8 @@ This `index.md` is the progressive-disclosure entry point for AI collaborators a
 | `.okf/requirements/edge-service-contract.yaml` | `POST /v1/resolve-location` headers and strict JSON schemas (`ResolveLocationRequest`, `ResolveLocationResponse`, `ResolveLocationError`) | Edge client networking, DTOs, or Cloud Run `maya-spatial-edge` service |
 | `.okf/requirements/emergency-contact-settings.yaml` | Material 3 modal dialog to configure trusted contact via zero-permission Contact Picker (API 37+ `ACTION_PICK_CONTACTS` with one-shot Session URI copy / API < 37 `ACTION_PICK`) or manual entry | Emergency contact configuration UI or encrypted contact persistence |
 | `.okf/requirements/send-a-friend-panic-alert.yaml` | Consent-gated emergency dispatch: silent non-cancelable multipart SMS via API 31+ `SmsManager` first, fresh GPS + rear/front photos, cold-start-retained `FileProvider` attachments, and sequential email + WhatsApp/share-sheet handoffs | Emergency panic button, dual-camera capture, `SmsManager`, or `FileProvider` handoffs |
+| `.okf/requirements/pre-launch-free-keys-byok-and-release-branch.yaml` | Zero-secret APK release gate, managed `maya-spatial-edge` free-tier pool, encrypted BYOK overrides, and 24-hour edge-triggered quota latches on `release/0.1.0` | Pre-launch release branch, quota warning latches, or `POST /v1/spatial/reconcile` headers |
+| `.okf/requirements/rc2-gold-review-hardening.yaml` | `0.1.0-rc2` Gold-review hardening: calm sequential `OnboardingStep` (`ConsentRequired -> PermissionRequest -> Ready`), BYOK in Settings/429 only, accurate privacy/managed-edge/`Take your time` copy, default-hidden exact coordinates, and full reconciled grounding result surface vs honest `Local GPS fallback` | First-run onboarding order, privacy/copy disclosures, coordinate visibility, or reconciled result display |
 | `.okf/project-notes.md` | Plain-Markdown summary notes for first-run BYOK keys and mandatory telemetry consent | Quick onboarding/consent reference |
 
 ## Current Milestone Snapshot (2026-11-24)

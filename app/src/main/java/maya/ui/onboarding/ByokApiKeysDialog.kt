@@ -1,3 +1,5 @@
+@file:Suppress("MatchingDeclarationName")
+
 package maya.ui.onboarding
 
 import androidx.compose.foundation.layout.Arrangement
@@ -28,8 +30,30 @@ import androidx.compose.ui.unit.dp
 import maya.ui.base.FormFactorPreviews
 
 /**
- * Release BYOK Settings dialog exposing strictly optional Personal Gemini API Key and
- * Personal what3words API Key inputs (zero Edge URL or Edge Bearer override fields).
+ * Verifiable UI copy constants for [ByokApiKeysDialog] (`rc2-gold-review-hardening` Scenario 2).
+ */
+object ByokDialogCopy {
+    const val TITLE = "Personal API Keys (Optional)"
+    const val MANAGED_EDGE_EXPLANATION =
+        "Default cloud spatial checks route through the managed maya-spatial-edge service. " +
+            "Optional personal API keys entered below are stored locally on-device via Tink AES-256 " +
+            "encryption and forwarded only as TLS request headers."
+    const val GEMINI_LABEL = "Personal Gemini API Key (Optional)"
+    const val GEMINI_SUPPORTING =
+        "Get a key at https://aistudio.google.com/apikey or leave blank to use the managed " +
+            "maya-spatial-edge service"
+    const val WHAT3WORDS_LABEL = "Personal what3words API Key (Optional)"
+    const val WHAT3WORDS_SUPPORTING =
+        "Resolves ///word.word.word addresses, or leave blank to use the managed " +
+            "maya-spatial-edge service"
+    const val SAVE_LABEL = "Save"
+    const val CANCEL_LABEL = "Cancel"
+}
+
+/**
+ * Settings-invoked Personal API Keys modal exposing strictly optional Personal Gemini API Key
+ * and Personal what3words API Key inputs with accurate managed `maya-spatial-edge` and Tink AES-256
+ * TLS header disclosure.
  */
 @Composable
 fun ByokApiKeysDialog(
@@ -49,7 +73,7 @@ fun ByokApiKeysDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
             Text(
-                text = "Personal API Keys (Optional)",
+                text = ByokDialogCopy.TITLE,
                 color = MaterialTheme.colorScheme.onSurface
             )
         },
@@ -76,12 +100,12 @@ fun ByokApiKeysDialog(
                     )
                 }
             ) {
-                Text("Save")
+                Text(ByokDialogCopy.SAVE_LABEL)
             }
         },
         dismissButton = {
             TextButton(onClick = onSkip) {
-                Text("Skip")
+                Text(ByokDialogCopy.CANCEL_LABEL)
             }
         }
     )
@@ -99,9 +123,7 @@ private fun ByokApiKeysFormContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Maya Guide Me works out of the box using shared free keys. " +
-                "You can optionally add or clear your own personal keys below. " +
-                "Keys are encrypted at rest on your device.",
+            text = ByokDialogCopy.MANAGED_EDGE_EXPLANATION,
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodyMedium
         )
@@ -109,18 +131,16 @@ private fun ByokApiKeysFormContent(
         ApiKeyInputField(
             value = values.geminiApiKey.orEmpty(),
             onValueChange = { onChange(values.copy(geminiApiKey = it)) },
-            label = "Personal Gemini API Key (Optional)",
-            supportingText = "Get a free key at https://aistudio.google.com/apikey " +
-                "or leave blank to use shared free keys",
+            label = ByokDialogCopy.GEMINI_LABEL,
+            supportingText = ByokDialogCopy.GEMINI_SUPPORTING,
             imeAction = ImeAction.Next
         )
 
         ApiKeyInputField(
             value = values.what3wordsApiKey.orEmpty(),
             onValueChange = { onChange(values.copy(what3wordsApiKey = it)) },
-            label = "Personal what3words API Key (Optional)",
-            supportingText = "Resolves ///word.word.word addresses, or leave blank " +
-                "to use shared free keys",
+            label = ByokDialogCopy.WHAT3WORDS_LABEL,
+            supportingText = ByokDialogCopy.WHAT3WORDS_SUPPORTING,
             imeAction = ImeAction.Done
         )
     }

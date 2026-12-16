@@ -365,6 +365,37 @@ class TinkDataStorePreferencesStoreTest {
         assertNotEquals(firstInstallId, store.getOrCreateInstallId())
     }
 
+    @Test
+    fun `Scenario 6 showExactCoordinatesFlow defaults to false and persists encrypted toggle`() =
+        runBlocking {
+            // Given
+            val dataStore = createDataStore()
+            val cipher = FakeValueCipher()
+            val store = TinkDataStorePreferencesStore(dataStore, cipher, Dispatchers.Unconfined)
+            val inMemory = InMemorySecurePreferencesStore()
+
+            // Then: default is false in both encrypted DataStore and in-memory store
+            assertFalse(store.showExactCoordinatesFlow.first())
+            assertFalse(inMemory.showExactCoordinatesFlow.first())
+
+            // When: opted in deliberately and toggled back off
+            store.setShowExactCoordinates(true)
+            inMemory.setShowExactCoordinates(true)
+            assertTrue(store.showExactCoordinatesFlow.first())
+            assertTrue(inMemory.showExactCoordinatesFlow.first())
+
+            val rawPrefs = dataStore.data.first()
+            val rawEncrypted = requireNotNull(rawPrefs[stringPreferencesKey("show_exact_coordinates_enc")])
+            assertEquals("true", cipher.decrypt(rawEncrypted, "show_exact_coordinates_enc"))
+
+            store.setShowExactCoordinates(false)
+            inMemory.setShowExactCoordinates(false)
+
+            // Then: reverts immediately to false
+            assertFalse(store.showExactCoordinatesFlow.first())
+            assertFalse(inMemory.showExactCoordinatesFlow.first())
+        }
+
     private fun createDataStore() = PreferenceDataStoreFactory.create(
         scope = testScope,
         produceFile = { storeFile }

@@ -1,5 +1,6 @@
 package maya.ui.guidance
 
+import kotlin.math.roundToInt
 import maya.domain.model.GuidanceError
 import maya.domain.model.GuidanceErrorFormatter
 import maya.domain.model.ResolutionSource
@@ -10,7 +11,8 @@ import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
 
-private const val PERCENT_MULTIPLIER = 100
+private const val PERCENT_MULTIPLIER = 100f
+private const val MAX_PERCENT = 100
 private const val HASH_PRIME = 31
 internal const val FIX_FRESHNESS_WINDOW_MS = 120_000L
 
@@ -73,8 +75,10 @@ data class GuidanceUiState(
     val consentGranted: Boolean = false,
     val hasGeminiByok: Boolean = false,
     val hasWhat3wordsByok: Boolean = false,
+    val showExactCoordinates: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val hasLocationPermission: Boolean = false,
+    val isPermissionPromptInFlight: Boolean = false,
     val isPermissionPermanentlyDenied: Boolean = false,
     val permissionMessage: String? = null,
     val isCameraFrameVisible: Boolean = false,
@@ -112,20 +116,114 @@ data class GuidanceUiState(
         get() = consentGranted && !isResolving && !isReconciling
 
     /**
-     * Non-empty resolved street address, or null (hidden in UI) when empty/unresolved.
+     * True strictly when the active fix is a verified hosted reconciliation (`fallback_to_raw_gps == false`).
      */
-    val visibleStreetAddress: String?
-        get() = resolvedLocation?.streetAddress?.trim()?.takeIf { it.isNotEmpty() }
+    val isHostedReconciled: Boolean
+        get() = locationSource == LocationSource.HOSTED_RECONCILED
 
     /**
-     * Secondary readout slot: hidden before first resolution; once resolved displays
-     * `///word.word.word` when resolved (via shared free tier or personal BYOK), or falls back to lat/lon.
+     * True when operating on local GPS fallback without a verified visual/hosted landmark match.
+     */
+    val isLocalGpsFallback: Boolean
+        get() {
+            val isIdleFix = resolvedLocation != null && !isReconciling && !isResolving
+            val isRawFallback = locationSource == LocationSource.RAW_GPS_FALLBACK
+            val isLocalAnchor = locationSource == null &&
+                resolvedLocation?.resolutionSource == ResolutionSource.GPS_ANCHORED
+            return isIdleFix && (isRawFallback || isLocalAnchor)
+        }
+
+    /**
+     * Non-empty resolved street address, shown only when verified (never fabricated on raw GPS fallback).
+     */
+    val visibleStreetAddress: String?
+        get() = if (locationSource == LocationSource.RAW_GPS_FALLBACK) {
+            null
+        } else {
+            resolvedLocation?.streetAddress?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+    /**
+     * Exact formatted latitude/longitude string when the user has explicitly opted in
+     * (`showExactCoordinates == true`); `null` by default to protect user OPSEC.
+     */
+    val visibleExactCoordinates: String?
+        get() = if (showExactCoordinates) {
+            resolvedLocation?.latLonDisplay?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+    /**
+     * True whenever a GPS or reconciled location is present so the user can reveal or hide coordinates.
+     */
+    val canToggleExactCoordinates: Boolean
+        get() = resolvedLocation != null
+
+    /**
+     * Calm toggle action label matching Scenario 6 (`Show exact coordinates` / `Hide exact coordinates`).
+     */
+    val exactCoordinatesToggleLabel: String
+        get() = if (showExactCoordinates) "Hide exact coordinates" else "Show exact coordinates"
+
+    /**
+     * Secondary readout slot: displays `///word.word.word` when resolved, or revealed coordinates
+     * ONLY when [showExactCoordinates] is `true` (`null` by default when no 3-word address is present).
      */
     val secondaryLocationReadout: String?
         get() {
             val location = resolvedLocation ?: return null
             val w3w = location.what3words?.trim()?.takeIf { it.isNotEmpty() }
-            return w3w ?: location.latLonDisplay
+            return w3w ?: visibleExactCoordinates
+        }
+
+    /**
+     * Estimated GPS or reconciled horizontal accuracy radius in metres, when available.
+     */
+    val accuracyRadiusMeters: Int?
+        get() {
+            val fixMeters = reconciledFix?.accuracyMeters?.toDouble()
+            val locMeters = resolvedLocation?.confidenceMeters
+            val chosen = fixMeters ?: locMeters ?: return null
+            return chosen.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt()
+        }
+
+    /**
+     * Reconciliation confidence percentage (`0..100`) on verified hosted matches; `null` on fallback.
+     */
+    val confidencePercent: Int?
+        get() = if (isHostedReconciled && reconciledFix != null) {
+            (reconciledFix.confidenceScore * PERCENT_MULTIPLIER).roundToInt().coerceIn(0, MAX_PERCENT)
+        } else {
+            null
+        }
+
+    /**
+     * OpenStreetMap-grounded landmark match on verified hosted matches; `null` on fallback.
+     */
+    val matchedLandmarkName: String?
+        get() {
+            if (!isHostedReconciled) return null
+            val explicit = reconciledFix?.matchedLandmarkName?.trim()?.takeIf { it.isNotEmpty() }
+            val topWaypoint = comparableWaypoints.firstOrNull()?.name?.trim()?.takeIf { it.isNotEmpty() }
+            val groundedStreet = reconciledFix?.streetAddress?.trim()?.takeIf { it.isNotEmpty() }
+            return explicit ?: topWaypoint ?: groundedStreet
+        }
+
+    /**
+     * Calm plain-English grounding sentence synthesized strictly from verified OpenStreetMap data
+     * on hosted matches; `null` on fallback so matches are never fabricated.
+     */
+    val groundingSentence: String?
+        get() = if (!isHostedReconciled) {
+            null
+        } else {
+            reconciledFix?.groundingSentence?.trim()?.takeIf { it.isNotEmpty() }
+                ?: buildVerifiedGroundingSentence(
+                    topWaypoint = comparableWaypoints.firstOrNull(),
+                    street = visibleStreetAddress,
+                    headingLabel = compassHeadingLabel
+                )
         }
 
     /**
@@ -133,13 +231,16 @@ data class GuidanceUiState(
      */
     val reconciliationStatusText: String?
         get() = when {
-            isReconciling || isResolving -> "Reconciling spatial fix…"
-            locationSource == LocationSource.HOSTED_RECONCILED -> {
-                val pct = ((reconciledFix?.confidenceScore ?: 0f) * PERCENT_MULTIPLIER).toInt()
-                "Hosted reconciled ($pct% · ${comparableWaypoints.size} waypoints)"
+            isReconciling || isResolving -> "Take your time — reconciling spatial fix…"
+            isHostedReconciled -> {
+                val pct = confidencePercent ?: 0
+                val accPart = accuracyRadiusMeters?.let { " · ±${it} m" }.orEmpty()
+                "Spatial match verified ($pct%$accPart)"
             }
-            locationSource == LocationSource.RAW_GPS_FALLBACK ->
-                "Local GPS fallback — live GPS & compass active"
+            locationSource == LocationSource.RAW_GPS_FALLBACK || isLocalGpsFallback -> {
+                val headingPart = compassHeadingLabel?.let { " · Heading $it" }.orEmpty()
+                "Local GPS fallback$headingPart · Take your time"
+            }
             else -> null
         }
 
@@ -160,7 +261,7 @@ data class GuidanceUiState(
         val hasFreshFix = resolvedLocation != null &&
             fixTs != null &&
             (nowEpochMs - fixTs) in 0L..FIX_FRESHNESS_WINDOW_MS
-        val isHostedFresh = locationSource == LocationSource.HOSTED_RECONCILED && hasFreshFix
+        val isHostedFresh = isHostedReconciled && hasFreshFix
         return listOf(
             MethodologyTileState(MethodologyTileId.GPS, computeGpsHealth(hasFreshFix)),
             MethodologyTileState(MethodologyTileId.IMU, computeImuHealth()),
@@ -207,6 +308,27 @@ data class GuidanceUiState(
     }
 }
 
+private fun buildVerifiedGroundingSentence(
+    topWaypoint: ComparableWaypoint?,
+    street: String?,
+    headingLabel: String?
+): String? {
+    val headingSuffix = headingLabel?.let { ", facing $it." } ?: "."
+    return when {
+        topWaypoint != null -> {
+            val distanceM = topWaypoint.distanceMeters.roundToInt()
+            val nearStreet = if (street != null && !street.equals(topWaypoint.name, ignoreCase = true)) {
+                " near $street"
+            } else {
+                ""
+            }
+            "Take your time. Matched ${topWaypoint.name} ($distanceM m away)$nearStreet$headingSuffix"
+        }
+        street != null -> "Take your time. Matched $street$headingSuffix"
+        else -> null
+    }
+}
+
 /**
  * Pure state reducer applying a verified [location] and incrementing [GuidanceUiState.mapCenterTrigger]
  * so the OSMDroid map centers and zooms to street level (`~17`) immediately.
@@ -222,25 +344,25 @@ internal fun GuidanceUiState.withLocationCentered(
 
 /**
  * Pure state reducer applying a hosted or fallback [ReconciledFix] from `maya-spatial-edge`,
- * centering the OSMDroid map, recording fix timestamp, and exposing [ComparableWaypoint] markers.
+ * centering the OSMDroid map, recording fix timestamp, and suppressing unverified landmarks on fallback.
  */
 internal fun GuidanceUiState.withReconciledFix(
     fix: ReconciledFix,
     recordedAtEpochMs: Long = System.currentTimeMillis(),
     activeQuotaWarningDialog: QuotaWarningDialogUiModel? = this.activeQuotaWarningDialog
 ): GuidanceUiState {
+    val isHosted = fix.locationSource == LocationSource.HOSTED_RECONCILED
     val mappedSource = when {
-        fix.locationSource == LocationSource.HOSTED_RECONCILED && fix.visualFrameSubmitted ->
-            ResolutionSource.VISUAL_AND_TELEMETRY_FUSION
-        fix.locationSource == LocationSource.HOSTED_RECONCILED ->
-            ResolutionSource.TELEMETRY_REFINED
+        isHosted && fix.visualFrameSubmitted -> ResolutionSource.VISUAL_AND_TELEMETRY_FUSION
+        isHosted -> ResolutionSource.TELEMETRY_REFINED
         else -> ResolutionSource.GPS_ANCHORED
     }
-    val resolvedStreet = if (fix.locationSource == LocationSource.HOSTED_RECONCILED) {
+    val resolvedStreet = if (isHosted) {
         fix.streetAddress ?: resolvedLocation?.streetAddress
     } else {
-        fix.streetAddress
+        null
     }
+    val verifiedWaypoints = if (isHosted) fix.comparableWaypoints else emptyList()
     val updatedLocation = ResolvedLocation(
         latitude = fix.latitude,
         longitude = fix.longitude,
@@ -252,14 +374,14 @@ internal fun GuidanceUiState.withReconciledFix(
     )
     val w3wExhausted = fix.quotaStatus?.what3wordsExhausted == true ||
         fix.quotaFailure?.exhaustedService == QuotaChannel.WHAT3WORDS ||
-        (fix.locationSource == LocationSource.RAW_GPS_FALLBACK && fix.what3words.isNullOrBlank())
+        (!isHosted && fix.what3words.isNullOrBlank())
     return copy(
         isResolving = false,
         isReconciling = false,
         capturedThumbnail = null,
         resolvedLocation = updatedLocation,
         reconciledFix = fix,
-        comparableWaypoints = fix.comparableWaypoints,
+        comparableWaypoints = verifiedWaypoints,
         locationSource = fix.locationSource,
         lastFixRecordedEpochMs = recordedAtEpochMs,
         mapCenterTrigger = mapCenterTrigger + 1L,

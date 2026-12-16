@@ -182,6 +182,11 @@ private fun LiveCameraCaptureCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
+            Text(
+                text = "Orientation aid only — always contact emergency services directly in an emergency.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
             AndroidView(
                 factory = { previewView },
                 modifier = Modifier
