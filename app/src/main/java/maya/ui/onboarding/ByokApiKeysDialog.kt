@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,6 +27,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import maya.ui.base.FormFactorPreviews
 
+/**
+ * Release BYOK Settings dialog exposing strictly optional Personal Gemini API Key and
+ * Personal what3words API Key inputs (zero Edge URL or Edge Bearer override fields).
+ */
 @Composable
 fun ByokApiKeysDialog(
     initialValues: ByokFormValues = ByokFormValues(),
@@ -38,29 +43,25 @@ fun ByokApiKeysDialog(
     var what3wordsKeyInput by rememberSaveable(initialValues.what3wordsApiKey) {
         mutableStateOf(initialValues.what3wordsApiKey.orEmpty())
     }
-    var edgeBaseUrlInput by rememberSaveable(initialValues.edgeBaseUrl) {
-        mutableStateOf(initialValues.edgeBaseUrl.orEmpty())
-    }
-    var edgeApiKeyInput by rememberSaveable(initialValues.edgeApiKey) {
-        mutableStateOf(initialValues.edgeApiKey.orEmpty())
-    }
 
     AlertDialog(
         onDismissRequest = onSkip,
-        title = { Text(text = "Endpoint & Optional API Keys") },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = "Personal API Keys (Optional)",
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
         text = {
             ByokApiKeysFormContent(
                 values = ByokFormValues(
                     geminiApiKey = geminiKeyInput,
-                    what3wordsApiKey = what3wordsKeyInput,
-                    edgeBaseUrl = edgeBaseUrlInput,
-                    edgeApiKey = edgeApiKeyInput
+                    what3wordsApiKey = what3wordsKeyInput
                 ),
                 onChange = { updated ->
                     geminiKeyInput = updated.geminiApiKey.orEmpty()
                     what3wordsKeyInput = updated.what3wordsApiKey.orEmpty()
-                    edgeBaseUrlInput = updated.edgeBaseUrl.orEmpty()
-                    edgeApiKeyInput = updated.edgeApiKey.orEmpty()
                 }
             )
         },
@@ -70,9 +71,7 @@ fun ByokApiKeysDialog(
                     onSave(
                         ByokFormValues(
                             geminiApiKey = geminiKeyInput.trim().ifEmpty { null },
-                            what3wordsApiKey = what3wordsKeyInput.trim().ifEmpty { null },
-                            edgeBaseUrl = edgeBaseUrlInput.trim().ifEmpty { null },
-                            edgeApiKey = edgeApiKeyInput.trim().ifEmpty { null }
+                            what3wordsApiKey = what3wordsKeyInput.trim().ifEmpty { null }
                         )
                     )
                 }
@@ -100,66 +99,31 @@ private fun ByokApiKeysFormContent(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "All values are encrypted at rest on your device. " +
-                "Leave Spatial Edge fields blank to use the built-in Cloud Run service."
-        )
-
-        PlainUrlInputField(
-            value = values.edgeBaseUrl.orEmpty(),
-            onValueChange = { onChange(values.copy(edgeBaseUrl = it)) },
-            label = "Spatial Edge Base URL (Optional Override)",
-            supportingText = "Overrides BuildConfig.MAYA_EDGE_BASE_URL when set",
-            imeAction = ImeAction.Next
-        )
-
-        ApiKeyInputField(
-            value = values.edgeApiKey.orEmpty(),
-            onValueChange = { onChange(values.copy(edgeApiKey = it)) },
-            label = "Spatial Edge Bearer Key (Optional Override)",
-            supportingText = "Overrides BuildConfig.MAYA_EDGE_API_KEY when set",
-            imeAction = ImeAction.Next
+            text = "Maya Guide Me works out of the box using shared free keys. " +
+                "You can optionally add or clear your own personal keys below. " +
+                "Keys are encrypted at rest on your device.",
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium
         )
 
         ApiKeyInputField(
             value = values.geminiApiKey.orEmpty(),
             onValueChange = { onChange(values.copy(geminiApiKey = it)) },
-            label = "Gemini / Vertex AI Key (Optional)",
-            supportingText = "Supports Vertex AI (AQ.) and AI Studio (AIza) keys",
+            label = "Personal Gemini API Key (Optional)",
+            supportingText = "Get a free key at https://aistudio.google.com/apikey " +
+                "or leave blank to use shared free keys",
             imeAction = ImeAction.Next
         )
 
         ApiKeyInputField(
             value = values.what3wordsApiKey.orEmpty(),
             onValueChange = { onChange(values.copy(what3wordsApiKey = it)) },
-            label = "what3words API Key (Optional)",
-            supportingText = "Sends resolved coordinates to api.what3words.com " +
-                "to display ///word.word.word when configured",
+            label = "Personal what3words API Key (Optional)",
+            supportingText = "Resolves ///word.word.word addresses, or leave blank " +
+                "to use shared free keys",
             imeAction = ImeAction.Done
         )
     }
-}
-
-@Composable
-private fun PlainUrlInputField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String,
-    supportingText: String,
-    imeAction: ImeAction
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text(label) },
-        supportingText = { Text(supportingText) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = KeyboardType.Uri,
-            autoCorrectEnabled = false,
-            imeAction = imeAction
-        )
-    )
 }
 
 @Composable

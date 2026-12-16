@@ -1,10 +1,13 @@
 package maya.data.reconcile
 
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import maya.domain.reconcile.SpatialQuotaErrorCarrier
+import maya.domain.reconcile.SpatialQuotaFailure
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,85 +17,110 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 /**
- * Resolved endpoint credentials for `maya-spatial-edge` (either encrypted DataStore override or `BuildConfig`).
+ * Resolved endpoint, consent, anonymous install identifier, and optional user BYOK credentials
+ * for `POST /v1/spatial/reconcile` on `maya-spatial-edge`.
+ *
+ * Overrides [toString] so optional personal BYOK keys are never written to logs.
  */
 data class SpatialEdgeEndpointConfig(
     val baseUrl: String,
-    val bearerApiKey: String
-)
+    val consentGranted: Boolean = true,
+    val installId: String,
+    val geminiApiKey: String? = null,
+    val what3wordsApiKey: String? = null,
+    val correlationId: String? = null
+) {
+    override fun toString(): String {
+        val geminiLabel = if (geminiApiKey.isNullOrBlank()) "<none>" else "<redacted>"
+        val w3wLabel = if (what3wordsApiKey.isNullOrBlank()) "<none>" else "<redacted>"
+        return "SpatialEdgeEndpointConfig(baseUrl=$baseUrl, consentGranted=$consentGranted, " +
+            "installId=$installId, geminiApiKey=$geminiLabel, what3wordsApiKey=$w3wLabel)"
+    }
+}
 
 /**
  * Typed HTTP failure thrown when `maya-spatial-edge` returns a non-2xx status or is unconfigured.
+ * Carries parsed [quotaError] and domain [quotaFailure] when `401`/`403`/`429`/`503` returns
+ * a `SpatialReconcileQuotaErrorDto` JSON payload.
  */
 class SpatialEdgeHttpException(
     val httpStatus: Int?,
-    message: String
-) : IOException(message)
+    message: String,
+    val quotaError: SpatialReconcileQuotaErrorDto? = null
+) : IOException(message), SpatialQuotaErrorCarrier {
+
+    override val quotaFailure: SpatialQuotaFailure? =
+        if (httpStatus != null && quotaError != null) quotaError.toDomain(httpStatus) else null
+}
 
 /**
- * OkHttp service client for `POST /v1/spatial/reconcile` with strict connect/read/write timeouts,
- * `Authorization: Bearer <EDGE_API_KEY>` header injection, and cooperative Coroutine cancellation.
+ * OkHttp service client for `POST /v1/spatial/reconcile` enforcing HTTPS transport, zero static
+ * `Authorization: Bearer` headers, required `X-Consent-Granted` / `X-Correlation-ID` /
+ * `X-Maya-Install-Id` headers, optional trimmed `X-Gemini-Api-Key` / `X-What3Words-Api-Key`
+ * headers, and cooperative Coroutine cancellation.
  */
 class SpatialEdgeApiService(
     private val callFactory: Call.Factory = defaultClient()
 ) {
 
     /**
-     * Dispatches [requestDto] to `<baseUrl>/v1/spatial/reconcile`, cancelling the in-flight
-     * OkHttp [Call] immediately if the calling coroutine is cancelled.
-     *
-     * Verified by:
-     * - SpatialReconcileDtosTest.`SpatialEdgeApiService sends Bearer header and parses 200 OK`
+     * Dispatches [requestDto] to `<baseUrl>/v1/spatial/reconcile` over HTTPS, cancelling the
+     * in-flight OkHttp [Call] immediately if the calling coroutine is cancelled.
      */
     suspend fun reconcile(
         endpoint: SpatialEdgeEndpointConfig,
         requestDto: SpatialReconcileRequestDto
     ): SpatialReconcileResponseDto {
-        val base = normalizeBaseUrl(endpoint.baseUrl)
-        val token = normalizeBearerToken(endpoint.bearerApiKey)
-        if (base.isEmpty() || token.isEmpty()) {
-            throw SpatialEdgeHttpException(
-                httpStatus = null,
-                message = "maya-spatial-edge base URL or Bearer API key is not configured"
-            )
-        }
-
-        val httpRequest = Request.Builder()
-            .url("$base$RECONCILE_PATH")
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/json")
-            .post(requestDto.toJson().toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
+        val httpRequest = buildHttpRequest(endpoint, requestDto)
         val rawJson = executeCancellable(httpRequest)
         return parseSpatialReconcileResponseDto(rawJson)
     }
 
-    private fun normalizeBaseUrl(rawBaseUrl: String): String {
-        val collapsed = rawBaseUrl.trim().replace(WHITESPACE_REGEX, "")
-        if (collapsed.isEmpty()) return ""
-        val withScheme = if (
-            collapsed.startsWith(HTTPS_PREFIX, ignoreCase = true) ||
-            collapsed.startsWith(HTTP_PREFIX, ignoreCase = true)
-        ) {
-            collapsed
-        } else {
-            "$HTTPS_PREFIX$collapsed"
+    private fun buildHttpRequest(
+        endpoint: SpatialEdgeEndpointConfig,
+        requestDto: SpatialReconcileRequestDto
+    ): Request {
+        val base = normalizeHttpsBaseUrl(endpoint.baseUrl)
+        val trimmedInstallId = endpoint.installId.trim()
+        if (base.isEmpty() || trimmedInstallId.isEmpty()) {
+            throw SpatialEdgeHttpException(
+                httpStatus = null,
+                message = "maya-spatial-edge HTTPS base URL and X-Maya-Install-Id are required"
+            )
         }
-        return withScheme
+        val correlationId = endpoint.correlationId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: UUID.randomUUID().toString()
+
+        val builder = Request.Builder()
+            .url("$base$RECONCILE_PATH")
+            .header("Accept", "application/json")
+            .header("User-Agent", MAYA_USER_AGENT)
+            .header(HEADER_CONSENT_GRANTED, if (endpoint.consentGranted) "true" else "false")
+            .header(HEADER_CORRELATION_ID, correlationId)
+            .header(HEADER_INSTALL_ID, trimmedInstallId)
+            .post(requestDto.toJson().toRequestBody(JSON_MEDIA_TYPE))
+
+        endpoint.geminiApiKey?.trim()?.takeIf { it.isNotEmpty() }?.let { userGeminiKey ->
+            builder.header(HEADER_GEMINI_API_KEY, userGeminiKey)
+        }
+        endpoint.what3wordsApiKey?.trim()?.takeIf { it.isNotEmpty() }?.let { userW3wKey ->
+            builder.header(HEADER_WHAT3WORDS_API_KEY, userW3wKey)
+        }
+        return builder.build()
+    }
+
+    private fun normalizeHttpsBaseUrl(rawBaseUrl: String): String {
+        val collapsed = rawBaseUrl.trim().replace(WHITESPACE_REGEX, "")
+        val normalized = when {
+            collapsed.isEmpty() -> ""
+            collapsed.startsWith(HTTP_PREFIX, ignoreCase = true) -> ""
+            collapsed.startsWith(HTTPS_PREFIX, ignoreCase = true) -> collapsed
+            else -> "$HTTPS_PREFIX$collapsed"
+        }
+        return normalized
             .trimEnd('/')
             .removeSuffix(RECONCILE_PATH)
             .trimEnd('/')
-    }
-
-    private fun normalizeBearerToken(rawToken: String): String {
-        val trimmed = rawToken.trim()
-        val withoutPrefix = if (trimmed.startsWith(BEARER_PREFIX, ignoreCase = true)) {
-            trimmed.substring(BEARER_PREFIX.length)
-        } else {
-            trimmed
-        }
-        return withoutPrefix.trim().replace(WHITESPACE_REGEX, "")
     }
 
     private suspend fun executeCancellable(request: Request): String =
@@ -120,10 +148,13 @@ class SpatialEdgeApiService(
                             if (res.isSuccessful) {
                                 continuation.resume(bodyText)
                             } else {
+                                val parsedQuotaError = parseSpatialReconcileQuotaErrorDtoOrNull(bodyText)
+                                val codeLabel = parsedQuotaError?.errorCode?.let { " ($it)" }.orEmpty()
                                 continuation.resumeWithException(
                                     SpatialEdgeHttpException(
                                         httpStatus = res.code,
-                                        message = "maya-spatial-edge HTTP ${res.code}"
+                                        message = "maya-spatial-edge HTTP ${res.code}$codeLabel",
+                                        quotaError = parsedQuotaError
                                     )
                                 )
                             }
@@ -134,10 +165,16 @@ class SpatialEdgeApiService(
         }
 
     companion object {
+        const val MAYA_USER_AGENT = "MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)"
+        const val HEADER_CONSENT_GRANTED = "X-Consent-Granted"
+        const val HEADER_CORRELATION_ID = "X-Correlation-ID"
+        const val HEADER_INSTALL_ID = "X-Maya-Install-Id"
+        const val HEADER_GEMINI_API_KEY = "X-Gemini-Api-Key"
+        const val HEADER_WHAT3WORDS_API_KEY = "X-What3Words-Api-Key"
+
         private const val RECONCILE_PATH = "/v1/spatial/reconcile"
         private const val HTTPS_PREFIX = "https://"
         private const val HTTP_PREFIX = "http://"
-        private const val BEARER_PREFIX = "Bearer "
         private const val CONNECT_TIMEOUT_SECONDS = 8L
         private const val READ_TIMEOUT_SECONDS = 25L
         private const val WRITE_TIMEOUT_SECONDS = 10L

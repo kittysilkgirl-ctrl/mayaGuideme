@@ -316,6 +316,81 @@ class ReconcileLocationUseCaseTest {
             assertEquals(true, photoFix.visualFrameSubmitted)
         }
 
+    /**
+     * Requirement: pre-launch-free-keys-byok-and-release-branch / Scenario 6
+     * (local_byok_fallback_seam: Gemini 429 invokes local BYOK HttpWhat3WordsResolver on verified GPS,
+     * while HTTP 200 with server quota_status never double-calls on-device w3w).
+     */
+    @Test
+    fun `Scenario 6 Gemini 429 invokes local BYOK w3w fallback while HTTP 200 avoids double w3w`() =
+        runBlocking {
+            // Given
+            var localW3wCalls = 0
+            var shouldReturn429 = false
+            val repository = SpatialReconciliationRepository {
+                if (shouldReturn429) Result.failure(sharedGemini429Exception())
+                else Result.success(hostedW3wExhaustedFix())
+            }
+            val useCase = createUseCase(
+                repository = repository,
+                what3WordsResolver = { _, _, _ ->
+                    localW3wCalls++
+                    "///local.byok.words"
+                }
+            )
+
+            // When: HTTP 200 returned from maya-spatial-edge with server quota_status
+            val hosted200 = (useCase.execute(
+                ReconcileInput(consentGranted = true, what3wordsApiKey = "w3wUserKey456")
+            ) as GuidanceResult.Success).value
+
+            // Then: server quota_status is authoritative (0 redundant on-device w3w calls)
+            assertEquals(0, localW3wCalls)
+            assertNull(hosted200.what3words)
+
+            // When: maya-spatial-edge returns HTTP 429 on GEMINI_SPATIAL and local BYOK w3w exists
+            shouldReturn429 = true
+            val fallback429 = (useCase.execute(
+                ReconcileInput(consentGranted = true, what3wordsApiKey = "w3wUserKey456")
+            ) as GuidanceResult.Success).value
+
+            // Then: anchors to RAW_GPS_FALLBACK and resolves ///local.byok.words via local seam
+            assertEquals(1, localW3wCalls)
+            assertEquals(LocationSource.RAW_GPS_FALLBACK, fallback429.locationSource)
+            assertEquals("///local.byok.words", fallback429.what3words)
+            assertEquals(
+                maya.domain.reconcile.SpatialQuotaErrorCode.SHARED_QUOTA_EXHAUSTED,
+                fallback429.quotaFailure?.errorCode
+            )
+        }
+
+    private fun sharedGemini429Exception() = maya.domain.reconcile.SpatialQuotaException(
+        maya.domain.reconcile.SpatialQuotaFailure(
+            httpStatus = 429,
+            errorCode = maya.domain.reconcile.SpatialQuotaErrorCode.SHARED_QUOTA_EXHAUSTED,
+            exhaustedService = maya.domain.quota.QuotaChannel.GEMINI_SPATIAL,
+            exhaustedScope = maya.domain.quota.QuotaScope.SHARED_FREE_TIER,
+            retryable = false,
+            resupplyWindowHours = 24
+        )
+    )
+
+    private fun hostedW3wExhaustedFix() = ReconciledFix(
+        latitude = 51.7520,
+        longitude = -1.2577,
+        accuracyMeters = 4f,
+        confidenceScore = 0.91f,
+        locationSource = LocationSource.HOSTED_RECONCILED,
+        streetAddress = "Broad Street, Oxford",
+        what3words = null,
+        quotaStatus = maya.domain.reconcile.SpatialQuotaStatus(
+            geminiExhausted = false,
+            what3wordsExhausted = true,
+            exhaustedScope = maya.domain.quota.QuotaScope.SHARED_FREE_TIER,
+            what3wordsErrorReason = maya.domain.reconcile.What3WordsErrorReason.QUOTA_EXCEEDED
+        )
+    )
+
     private fun createUseCase(
         repository: SpatialReconciliationRepository,
         locationProvider: LocationProvider = object : LocationProvider {

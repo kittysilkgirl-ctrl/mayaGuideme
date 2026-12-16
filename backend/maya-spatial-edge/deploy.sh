@@ -2,14 +2,16 @@
 set -euo pipefail
 
 # Deploy stateless maya-spatial-edge to Google Cloud Run (europe-west2 / London)
-# Expects Google Secret Manager secrets: GEMINI_API_KEY and EDGE_API_KEY
+# Expects Google Secret Manager secrets: GEMINI_FREE_TIER_API_KEY and WHAT3WORDS_FREE_TIER_API_KEY
+# Static APK Bearer auth (EDGE_API_KEY) is removed per DEC-003.
 
 SERVICE_NAME="${SERVICE_NAME:-maya-spatial-edge}"
 REGION="${REGION:-europe-west2}"
 PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null)}"
 GEMINI_MODEL="${GEMINI_MODEL:-gemini-flash-latest}"
-GEMINI_SECRET_NAME="${GEMINI_SECRET_NAME:-GEMINI_API_KEY}"
-EDGE_SECRET_NAME="${EDGE_SECRET_NAME:-EDGE_API_KEY}"
+GEMINI_FREE_SECRET_NAME="${GEMINI_FREE_SECRET_NAME:-GEMINI_FREE_TIER_API_KEY}"
+W3W_FREE_SECRET_NAME="${W3W_FREE_SECRET_NAME:-WHAT3WORDS_FREE_TIER_API_KEY}"
+EDGE_FREE_TIER_ENABLED="${EDGE_FREE_TIER_ENABLED:-true}"
 
 if [[ -z "${PROJECT_ID}" ]]; then
   echo "ERROR: PROJECT_ID is not set and gcloud has no active project configured." >&2
@@ -34,8 +36,8 @@ gcloud run deploy "${SERVICE_NAME}" \
   --cpu 1 \
   --timeout 30s \
   --concurrency 40 \
-  --set-env-vars "GEMINI_MODEL=${GEMINI_MODEL}" \
-  --set-secrets "GEMINI_API_KEY=${GEMINI_SECRET_NAME}:latest,EDGE_API_KEY=${EDGE_SECRET_NAME}:latest"
+  --set-env-vars "GEMINI_MODEL=${GEMINI_MODEL},EDGE_FREE_TIER_ENABLED=${EDGE_FREE_TIER_ENABLED},MAX_REQUEST_BODY_BYTES=262144,OVERPASS_USER_AGENT=MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)" \
+  --set-secrets "GEMINI_FREE_TIER_API_KEY=${GEMINI_FREE_SECRET_NAME}:latest,WHAT3WORDS_FREE_TIER_API_KEY=${W3W_FREE_SECRET_NAME}:latest"
 
 SERVICE_URL="$(gcloud run services describe "${SERVICE_NAME}" \
   --project "${PROJECT_ID}" \

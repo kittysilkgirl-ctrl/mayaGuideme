@@ -54,6 +54,8 @@ data class GuidanceScreenCallbacks(
     val onDismissError: () -> Unit,
     val onDismissQuota: () -> Unit,
     val onOpenByokSettings: () -> Unit,
+    val onDismissQuotaWarning: () -> Unit = {},
+    val onQuotaWarningOpenSettings: () -> Unit = {},
     val onOpenAboutSheet: () -> Unit = {},
     val onDismissAboutSheet: () -> Unit = {}
 )
@@ -103,34 +105,55 @@ fun GuidanceScreen(
                 .padding(16.dp)
         )
 
-        if (uiState.isCameraFrameVisible && uiState.hasRequiredPermissions) {
-            LiveCameraCaptureOverlay(
-                cameraCaptureService = cameraCaptureService,
-                onTakePicture = callbacks.onTakePicture,
-                onDismiss = callbacks.onDismissCamera,
-                onCameraBindError = callbacks.onCameraBindError
-            )
-        }
+        GuidanceModalOverlays(
+            uiState = uiState,
+            cameraCaptureService = cameraCaptureService,
+            callbacks = callbacks
+        )
+    }
+}
 
-        if (uiState.isAboutSheetVisible) {
-            MayaAboutBottomSheet(onDismiss = callbacks.onDismissAboutSheet)
-        }
+@Composable
+private fun GuidanceModalOverlays(
+    uiState: GuidanceUiState,
+    cameraCaptureService: CameraCaptureService,
+    callbacks: GuidanceScreenCallbacks
+) {
+    if (uiState.isCameraFrameVisible && uiState.hasRequiredPermissions) {
+        LiveCameraCaptureOverlay(
+            cameraCaptureService = cameraCaptureService,
+            onTakePicture = callbacks.onTakePicture,
+            onDismiss = callbacks.onDismissCamera,
+            onCameraBindError = callbacks.onCameraBindError
+        )
+    }
 
-        uiState.errorDialogMessage?.let { message ->
-            GuidanceErrorDialog(
-                message = message,
-                onDismiss = callbacks.onDismissError
-            )
-        }
+    if (uiState.isAboutSheetVisible) {
+        MayaAboutBottomSheet(onDismiss = callbacks.onDismissAboutSheet)
+    }
 
-        uiState.quotaDialogUrl?.let { url ->
-            QuotaExceededDialog(
-                keySetupUrl = url,
-                reasonDetail = uiState.quotaReasonDetail,
-                onOpenByokSettings = callbacks.onOpenByokSettings,
-                onDismiss = callbacks.onDismissQuota
-            )
-        }
+    uiState.errorDialogMessage?.let { message ->
+        GuidanceErrorDialog(
+            message = message,
+            onDismiss = callbacks.onDismissError
+        )
+    }
+
+    uiState.activeQuotaWarningDialog?.let { warningDialog ->
+        QuotaWarningDialog(
+            dialog = warningDialog,
+            onOpenSettings = callbacks.onQuotaWarningOpenSettings,
+            onDismiss = callbacks.onDismissQuotaWarning
+        )
+    }
+
+    uiState.quotaDialogUrl?.let { url ->
+        QuotaExceededDialog(
+            keySetupUrl = url,
+            reasonDetail = uiState.quotaReasonDetail,
+            onOpenByokSettings = callbacks.onOpenByokSettings,
+            onDismiss = callbacks.onDismissQuota
+        )
     }
 }
 

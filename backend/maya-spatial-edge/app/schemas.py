@@ -1,8 +1,21 @@
-"""Strict Pydantic v2 wire schemas matching the Shared API Contract."""
+"""Strict Pydantic v2 wire schemas matching pre-launch-free-keys-byok-and-release-branch.yaml."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+QuotaScopeLiteral = Literal["SHARED_FREE_TIER", "USER_BYOK"]
+What3WordsErrorReasonLiteral = Literal["QUOTA_EXCEEDED", "INVALID_KEY"]
+ExhaustedServiceLiteral = Literal["GEMINI_SPATIAL", "WHAT3WORDS"]
+QuotaErrorCodeLiteral = Literal[
+    "SHARED_QUOTA_EXHAUSTED",
+    "USER_BYOK_QUOTA_EXHAUSTED",
+    "USER_BYOK_INVALID",
+    "TRANSIENT_RATE_BURST",
+    "CONSENT_REQUIRED",
+]
 
 
 class HealthResponse(BaseModel):
@@ -98,12 +111,37 @@ class ComparableWaypoint(BaseModel):
     bearing_deg: float = Field(..., ge=0.0, le=360.0, allow_inf_nan=False)
 
 
-class SpatialReconcileResponse(BaseModel):
-    """Response contract for POST /v1/spatial/reconcile."""
+class QuotaStatusDto(BaseModel):
+    """HTTP 200 quota status payload matching QuotaStatusDto JSON Schema."""
 
     model_config = ConfigDict(extra="forbid")
 
+    gemini_exhausted: bool = False
+    what3words_exhausted: bool = False
+    exhausted_scope: QuotaScopeLiteral | None = None
+    what3words_error_reason: What3WordsErrorReasonLiteral | None = None
+    resupply_window_hours: Literal[24] = 24
+
+
+class SpatialReconcileQuotaErrorDto(BaseModel):
+    """HTTP 401/403/429/503 error envelope matching SpatialReconcileQuotaErrorDto JSON Schema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    error_code: QuotaErrorCodeLiteral
+    exhausted_service: ExhaustedServiceLiteral | None
+    exhausted_scope: QuotaScopeLiteral | None
+    retryable: bool
+    resupply_window_hours: int | None
+
+
+class GeminiSpatialDraft(BaseModel):
+    """Internal structured output parsed from Gemini spatial generation."""
+
+    model_config = ConfigDict(extra="ignore")
+
     reconciled_location: ReconciledLocation
+    street_address: str | None = Field(default=None, max_length=300)
     confidence_score: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
     fallback_to_raw_gps: bool
     comparable_waypoints: list[ComparableWaypoint] = Field(
@@ -121,3 +159,31 @@ class SpatialReconcileResponse(BaseModel):
         ge=0.0,
         allow_inf_nan=False,
     )
+
+
+class SpatialReconcileResponse(BaseModel):
+    """HTTP 200 response contract for POST /v1/spatial/reconcile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reconciled_location: ReconciledLocation
+    street_address: str | None = Field(default=None, max_length=300)
+    what3words: str | None = Field(default=None, max_length=120)
+    confidence_score: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
+    fallback_to_raw_gps: bool
+    comparable_waypoints: list[ComparableWaypoint] = Field(
+        default_factory=list,
+        max_length=5,
+    )
+    heading_to_destination_deg: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=360.0,
+        allow_inf_nan=False,
+    )
+    distance_to_destination_m: float | None = Field(
+        default=None,
+        ge=0.0,
+        allow_inf_nan=False,
+    )
+    quota_status: QuotaStatusDto = Field(default_factory=QuotaStatusDto)

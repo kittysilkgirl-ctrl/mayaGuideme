@@ -5,6 +5,7 @@ import maya.domain.model.GuidanceErrorFormatter
 import maya.domain.model.ResolutionSource
 import maya.domain.model.ResolvedLocation
 import maya.domain.model.TelemetryValidators
+import maya.domain.quota.QuotaChannel
 import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
@@ -80,6 +81,9 @@ data class GuidanceUiState(
     val isResolving: Boolean = false,
     val isReconciling: Boolean = false,
     val isAboutSheetVisible: Boolean = false,
+    val isByokSettingsDialogVisible: Boolean = false,
+    val isWhat3wordsExhausted: Boolean = false,
+    val activeQuotaWarningDialog: QuotaWarningDialogUiModel? = null,
     val capturedThumbnail: GrayscaleThumbnail? = null,
     val resolvedLocation: ResolvedLocation? = null,
     val reconciledFix: ReconciledFix? = null,
@@ -115,13 +119,13 @@ data class GuidanceUiState(
 
     /**
      * Secondary readout slot: hidden before first resolution; once resolved displays
-     * `///word.word.word` when what3words BYOK is configured and resolved, or falls back to lat/lon.
+     * `///word.word.word` when resolved (via shared free tier or personal BYOK), or falls back to lat/lon.
      */
     val secondaryLocationReadout: String?
         get() {
             val location = resolvedLocation ?: return null
             val w3w = location.what3words?.trim()?.takeIf { it.isNotEmpty() }
-            return if (hasWhat3wordsByok && w3w != null) w3w else location.latLonDisplay
+            return w3w ?: location.latLonDisplay
         }
 
     /**
@@ -193,10 +197,11 @@ data class GuidanceUiState(
     }
 
     private fun computeW3wHealth(hasFreshFix: Boolean): MethodologyHealth {
-        val hasResolvedWords = hasWhat3wordsByok && !resolvedLocation?.what3words.isNullOrBlank()
+        val hasResolvedWords = !resolvedLocation?.what3words.isNullOrBlank()
         return when {
             consentGranted && hasResolvedWords && hasFreshFix -> MethodologyHealth.ACTIVE
-            consentGranted && hasWhat3wordsByok -> MethodologyHealth.STANDBY_OR_FALLBACK
+            consentGranted && (isWhat3wordsExhausted || hasWhat3wordsByok || hasResolvedWords) ->
+                MethodologyHealth.STANDBY_OR_FALLBACK
             else -> MethodologyHealth.INACTIVE
         }
     }
@@ -221,7 +226,8 @@ internal fun GuidanceUiState.withLocationCentered(
  */
 internal fun GuidanceUiState.withReconciledFix(
     fix: ReconciledFix,
-    recordedAtEpochMs: Long = System.currentTimeMillis()
+    recordedAtEpochMs: Long = System.currentTimeMillis(),
+    activeQuotaWarningDialog: QuotaWarningDialogUiModel? = this.activeQuotaWarningDialog
 ): GuidanceUiState {
     val mappedSource = when {
         fix.locationSource == LocationSource.HOSTED_RECONCILED && fix.visualFrameSubmitted ->
@@ -230,15 +236,23 @@ internal fun GuidanceUiState.withReconciledFix(
             ResolutionSource.TELEMETRY_REFINED
         else -> ResolutionSource.GPS_ANCHORED
     }
+    val resolvedStreet = if (fix.locationSource == LocationSource.HOSTED_RECONCILED) {
+        fix.streetAddress ?: resolvedLocation?.streetAddress
+    } else {
+        fix.streetAddress
+    }
     val updatedLocation = ResolvedLocation(
         latitude = fix.latitude,
         longitude = fix.longitude,
         confidenceMeters = fix.accuracyMeters.toDouble(),
         latLonDisplay = TelemetryValidators.formatLatLon(fix.latitude, fix.longitude),
-        streetAddress = resolvedLocation?.streetAddress,
+        streetAddress = resolvedStreet,
         what3words = fix.what3words,
         resolutionSource = mappedSource
     )
+    val w3wExhausted = fix.quotaStatus?.what3wordsExhausted == true ||
+        fix.quotaFailure?.exhaustedService == QuotaChannel.WHAT3WORDS ||
+        (fix.locationSource == LocationSource.RAW_GPS_FALLBACK && fix.what3words.isNullOrBlank())
     return copy(
         isResolving = false,
         isReconciling = false,
@@ -249,6 +263,8 @@ internal fun GuidanceUiState.withReconciledFix(
         locationSource = fix.locationSource,
         lastFixRecordedEpochMs = recordedAtEpochMs,
         mapCenterTrigger = mapCenterTrigger + 1L,
+        isWhat3wordsExhausted = w3wExhausted,
+        activeQuotaWarningDialog = activeQuotaWarningDialog,
         errorDialogMessage = null,
         quotaDialogUrl = null,
         quotaReasonDetail = null
@@ -256,14 +272,7 @@ internal fun GuidanceUiState.withReconciledFix(
 }
 
 /**
- * Pure state reducer mapping any [GuidanceError] into specific, user-safe diagnostic UI recovery:
- * unlocks UI, hides spinner, purges unconfirmed thumbnail, preserves any verified map marker,
- * and opens either the HTTP 429 quota dialog or the specific diagnostic error dialog.
- *
- * Verified by:
- * - GuidanceViewModelTest.`capture failure preserves prior fix shows error dialog and OK cleans up thumbnail`
- * - GuidanceViewModelTest.`HTTP 429 EdgeQuotaExceeded clears thumbnail unlocks UI and opens quota dialog`
- * - GuidanceViewModelTest.`surfaces specific diagnostic errors for 403 API key rejection and indoor GPS timeout`
+ * Pure state reducer mapping any [GuidanceError] into specific, user-safe diagnostic UI recovery.
  */
 internal fun GuidanceUiState.withResolutionFailure(
     error: GuidanceError

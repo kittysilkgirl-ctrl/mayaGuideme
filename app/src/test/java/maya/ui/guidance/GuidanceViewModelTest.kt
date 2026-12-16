@@ -65,7 +65,7 @@ class GuidanceViewModelTest {
         // Given
         val store = InMemorySecurePreferencesStore(
             initialConsentGranted = true,
-            initialGeminiApiKey = "AQ.EnterpriseKey",
+            initialGeminiApiKey = "vtx-stub-enterprise-key",
             initialWhat3wordsApiKey = "w3w-key"
         )
         val viewModel = createViewModel(store = store)
@@ -345,7 +345,7 @@ class GuidanceViewModelTest {
         // Given: 403 Vertex AI rejection
         val store = InMemorySecurePreferencesStore(
             initialConsentGranted = true,
-            initialGeminiApiKey = "AQ.BlockedKey"
+            initialGeminiApiKey = "vtx-stub-blocked-key"
         )
         val rejectedVm = createViewModel(
             store = store,

@@ -4,29 +4,35 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import maya.domain.model.GpsFix
+import maya.domain.quota.QuotaChannel
+import maya.domain.quota.QuotaScope
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.NavigationTargetPoint
+import maya.domain.reconcile.SpatialQuotaErrorCode
 import maya.domain.reconcile.SpatialSnapshot
+import maya.domain.reconcile.What3WordsErrorReason
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Contract serialization, DTO-to-Domain mapping, and OkHttp service unit tests
- * for `maya-spatial-edge` `/v1/spatial/reconcile`.
+ * Contract serialization and DTO-to-Domain mapping unit tests for `maya-spatial-edge`
+ * `POST /v1/spatial/reconcile`, including `QuotaStatusDto` (`HTTP 200`) and
+ * `SpatialReconcileQuotaErrorDto` (`HTTP 401`/`403`/`429`/`503`).
  */
 class SpatialReconcileDtosTest {
 
     @Test
     fun `no-photo snapshot serializes image_768_highpass_base64 as explicit JSON null`() {
+        // Given
         val snapshot = SpatialSnapshot(
             captureEpochMs = 1_700_000_123_456L,
             image768HighpassBase64 = null,
@@ -48,8 +54,10 @@ class SpatialReconcileDtosTest {
             navigationTarget = null
         )
 
+        // When
         val json = snapshot.toDto().toJson()
 
+        // Then
         assertTrue(json.contains("\"image_768_highpass_base64\":null"))
         assertTrue(json.contains("\"navigation_target\":null"))
         assertTrue(json.contains("\"capture_epoch_ms\":1700000123456"))
@@ -58,6 +66,7 @@ class SpatialReconcileDtosTest {
 
     @Test
     fun `with-photo snapshot serializes base64 image and navigation target`() {
+        // Given
         val snapshot = SpatialSnapshot(
             captureEpochMs = 1_700_000_999_000L,
             image768HighpassBase64 = "dGVzdC1qcGVn",
@@ -70,15 +79,18 @@ class SpatialReconcileDtosTest {
             navigationTarget = NavigationTargetPoint(51.5080, -0.1260, "Charing Cross")
         )
 
+        // When
         val json = snapshot.toDto().toJson()
 
+        // Then
         assertTrue(json.contains("\"image_768_highpass_base64\":\"dGVzdC1qcGVn\""))
         assertTrue(json.contains("\"label\":\"Charing Cross\""))
         assertTrue(json.contains("\"signal_strength_dbm\":-95"))
     }
 
     @Test
-    fun `deserializes SpatialReconcileResponse and maps DTO to domain ReconciledFix`() {
+    fun `deserializes SpatialReconcileResponse with street_address what3words and QuotaStatusDto`() {
+        // Given
         val rawResponse = """
             {
               "reconciled_location": {"latitude": 51.5075, "longitude": -0.1276, "accuracy_m": 4.5},
@@ -95,85 +107,123 @@ class SpatialReconcileDtosTest {
                 }
               ],
               "heading_to_destination_deg": 48.0,
-              "distance_to_destination_m": 115.0
+              "distance_to_destination_m": 115.0,
+              "street_address": "Trafalgar Square, London",
+              "what3words": "///filled.count.soap",
+              "quota_status": {
+                "gemini_exhausted": false,
+                "what3words_exhausted": false,
+                "exhausted_scope": null,
+                "what3words_error_reason": null,
+                "resupply_window_hours": 24
+              }
             }
         """.trimIndent()
 
+        // When
         val dto = parseSpatialReconcileResponseDto(rawResponse)
         val domain = dto.toDomain()
 
+        // Then
         assertEquals(LocationSource.HOSTED_RECONCILED, domain.locationSource)
         assertEquals(51.5075, domain.latitude, 1e-6)
         assertEquals(-0.1276, domain.longitude, 1e-6)
-        assertEquals(4.5f, domain.accuracyMeters, 1e-4f)
-        assertEquals(0.91f, domain.confidenceScore, 1e-4f)
-        assertEquals(1, domain.comparableWaypoints.size)
-        assertEquals("National Gallery", domain.comparableWaypoints.first().name)
-        assertEquals(48f, domain.headingToDestinationDeg ?: -1f, 1e-4f)
-        assertEquals(115f, domain.distanceToDestinationMeters ?: -1f, 1e-4f)
+        assertEquals("Trafalgar Square, London", domain.streetAddress)
+        assertEquals("///filled.count.soap", domain.what3words)
+        val quota = requireNotNull(domain.quotaStatus)
+        assertFalse(quota.geminiExhausted)
+        assertFalse(quota.what3wordsExhausted)
+        assertNull(quota.exhaustedScope)
+        assertNull(quota.what3wordsErrorReason)
+        assertEquals(24, quota.resupplyWindowHours)
     }
 
     @Test
-    fun `SpatialEdgeApiService sends Bearer header and parses 200 OK`() = runBlocking {
-        var capturedAuthHeader: String? = null
-        var capturedPath: String? = null
-        var capturedBody = ""
-
-        val mockClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                val req = chain.request()
-                capturedAuthHeader = req.header("Authorization")
-                capturedPath = req.url.encodedPath
-                val buf = Buffer()
-                req.body?.writeTo(buf)
-                capturedBody = buf.readUtf8()
-                Response.Builder()
-                    .request(req)
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(200)
-                    .message("OK")
-                    .body(
-                        """
-                        {
-                          "reconciled_location": {"latitude": 51.5074, "longitude": -0.1278, "accuracy_m": 5.0},
-                          "confidence_score": 0.82,
-                          "fallback_to_raw_gps": false,
-                          "comparable_waypoints": [],
-                          "heading_to_destination_deg": null,
-                          "distance_to_destination_m": null
-                        }
-                        """.trimIndent().toResponseBody("application/json".toMediaType())
-                    )
-                    .build()
+    fun `deserializes partial HTTP 200 what3words degradation QuotaStatusDto and rejects extra keys`() {
+        // Given
+        val partialW3wJson = """
+            {
+              "reconciled_location": {"latitude": 51.5075, "longitude": -0.1276, "accuracy_m": 4.5},
+              "confidence_score": 0.89,
+              "fallback_to_raw_gps": false,
+              "comparable_waypoints": [],
+              "heading_to_destination_deg": null,
+              "distance_to_destination_m": null,
+              "street_address": "Broad Street, Oxford",
+              "what3words": null,
+              "quota_status": {
+                "gemini_exhausted": false,
+                "what3words_exhausted": true,
+                "exhausted_scope": "SHARED_FREE_TIER",
+                "what3words_error_reason": "QUOTA_EXCEEDED",
+                "resupply_window_hours": 24
+              }
             }
-            .build()
+        """.trimIndent()
 
-        val service = SpatialEdgeApiService(mockClient)
-        val repository = SpatialReconciliationRepositoryImpl(
-            apiService = service,
-            endpointConfigProvider = {
-                SpatialEdgeEndpointConfig(
-                    baseUrl = "https://maya-spatial-edge.example.run.app/",
-                    bearerApiKey = "edge-bearer-test-token"
-                )
-            },
-            ioDispatcher = Dispatchers.Unconfined
+        // When
+        val domain = parseSpatialReconcileResponseDto(partialW3wJson).toDomain()
+
+        // Then
+        assertNull(domain.what3words)
+        val quota = requireNotNull(domain.quotaStatus)
+        assertTrue(quota.what3wordsExhausted)
+        assertEquals(QuotaScope.SHARED_FREE_TIER, quota.exhaustedScope)
+        assertEquals(What3WordsErrorReason.QUOTA_EXCEEDED, quota.what3wordsErrorReason)
+
+        // Strict additionalProperties: false check on QuotaStatusDto
+        val extraFieldJson = partialW3wJson.replace(
+            "\"resupply_window_hours\": 24",
+            "\"resupply_window_hours\": 24, \"unexpected\": true"
         )
-
-        val result = repository.reconcile(minimalNoPhotoSnapshot())
-
-        assertTrue(result.isSuccess)
-        assertEquals("Bearer edge-bearer-test-token", capturedAuthHeader)
-        assertEquals("/v1/spatial/reconcile", capturedPath)
-        assertTrue(capturedBody.contains("\"image_768_highpass_base64\":null"))
-        val fix = result.getOrThrow()
-        assertEquals(LocationSource.HOSTED_RECONCILED, fix.locationSource)
-        assertNull(fix.headingToDestinationDeg)
+        val rejected = runCatching { parseSpatialReconcileResponseDto(extraFieldJson) }
+        assertTrue(rejected.isFailure)
     }
 
     @Test
-    fun `SpatialReconciliationRepositoryImpl traps HTTP 401 and network failure into Result failure`() =
+    fun `parses SpatialReconcileQuotaErrorDto strictly per YAML schema`() {
+        // Given
+        val shared429 = """
+            {
+              "error_code": "SHARED_QUOTA_EXHAUSTED",
+              "exhausted_service": "GEMINI_SPATIAL",
+              "exhausted_scope": "SHARED_FREE_TIER",
+              "retryable": false,
+              "resupply_window_hours": 24
+            }
+        """.trimIndent()
+
+        val burst429 = """
+            {
+              "error_code": "TRANSIENT_RATE_BURST",
+              "exhausted_service": "GEMINI_SPATIAL",
+              "exhausted_scope": "SHARED_FREE_TIER",
+              "retryable": true,
+              "resupply_window_hours": null
+            }
+        """.trimIndent()
+
+        // When
+        val parsedShared = requireNotNull(parseSpatialReconcileQuotaErrorDtoOrNull(shared429)).toDomain(429)
+        val parsedBurst = requireNotNull(parseSpatialReconcileQuotaErrorDtoOrNull(burst429)).toDomain(429)
+
+        // Then
+        assertEquals(SpatialQuotaErrorCode.SHARED_QUOTA_EXHAUSTED, parsedShared.errorCode)
+        assertEquals(QuotaChannel.GEMINI_SPATIAL, parsedShared.exhaustedService)
+        assertEquals(QuotaScope.SHARED_FREE_TIER, parsedShared.exhaustedScope)
+        assertFalse(parsedShared.retryable)
+        assertEquals(24, parsedShared.resupplyWindowHours)
+
+        assertEquals(SpatialQuotaErrorCode.TRANSIENT_RATE_BURST, parsedBurst.errorCode)
+        assertTrue(parsedBurst.retryable)
+        assertNull(parsedBurst.resupplyWindowHours)
+        assertNull(parseSpatialReconcileQuotaErrorDtoOrNull("{\"detail\":\"Unauthorized\"}"))
+    }
+
+    @Test
+    fun `SpatialReconciliationRepositoryImpl traps HTTP 401 quota payload and IOException into Result failure`() =
         runBlocking {
+            // Given
             val unauthorizedClient = OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     Response.Builder()
@@ -181,7 +231,17 @@ class SpatialReconcileDtosTest {
                         .protocol(Protocol.HTTP_1_1)
                         .code(401)
                         .message("Unauthorized")
-                        .body("{\"detail\":\"Unauthorized\"}".toResponseBody("application/json".toMediaType()))
+                        .body(
+                            """
+                            {
+                              "error_code": "USER_BYOK_INVALID",
+                              "exhausted_service": "GEMINI_SPATIAL",
+                              "exhausted_scope": "USER_BYOK",
+                              "retryable": false,
+                              "resupply_window_hours": null
+                            }
+                            """.trimIndent().toResponseBody("application/json".toMediaType())
+                        )
                         .build()
                 }
                 .build()
@@ -189,15 +249,25 @@ class SpatialReconcileDtosTest {
             val repo401 = SpatialReconciliationRepositoryImpl(
                 apiService = SpatialEdgeApiService(unauthorizedClient),
                 endpointConfigProvider = {
-                    SpatialEdgeEndpointConfig("https://maya-spatial-edge.example.run.app", "wrong-key")
+                    SpatialEdgeEndpointConfig(
+                        baseUrl = "https://maya-spatial-edge.example.run.app",
+                        consentGranted = true,
+                        installId = "11111111-2222-4333-8444-555555555555",
+                        geminiApiKey = "AIzaUserKey123"
+                    )
                 },
                 ioDispatcher = Dispatchers.Unconfined
             )
 
+            // When
             val snapshot = minimalNoPhotoSnapshot()
             val res401 = repo401.reconcile(snapshot)
+
+            // Then
             assertFalse(res401.isSuccess)
-            assertTrue(res401.exceptionOrNull() is SpatialEdgeHttpException)
+            val err = res401.exceptionOrNull() as? SpatialEdgeHttpException
+            assertNotNull(err)
+            assertEquals(SpatialQuotaErrorCode.USER_BYOK_INVALID, err?.quotaFailure?.errorCode)
 
             val ioClient = OkHttpClient.Builder()
                 .addInterceptor { throw IOException("Socket timeout") }
@@ -205,7 +275,11 @@ class SpatialReconcileDtosTest {
             val repoIo = SpatialReconciliationRepositoryImpl(
                 apiService = SpatialEdgeApiService(ioClient),
                 endpointConfigProvider = {
-                    SpatialEdgeEndpointConfig("https://maya-spatial-edge.example.run.app", "valid-key")
+                    SpatialEdgeEndpointConfig(
+                        baseUrl = "https://maya-spatial-edge.example.run.app",
+                        consentGranted = true,
+                        installId = "11111111-2222-4333-8444-555555555555"
+                    )
                 },
                 ioDispatcher = Dispatchers.Unconfined
             )

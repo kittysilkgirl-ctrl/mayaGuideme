@@ -244,6 +244,24 @@ class OnboardingViewModelTest {
             throw IOException("Disk full")
         }
 
+        override suspend fun getOrCreateInstallId(): String {
+            throw IOException("Disk full")
+        }
+
+        override suspend fun getQuotaWarningLatch(
+            channel: maya.domain.quota.QuotaChannel
+        ): maya.domain.quota.QuotaWarningLatch {
+            throw IOException("Disk full")
+        }
+
+        override suspend fun setQuotaWarningLatch(latch: maya.domain.quota.QuotaWarningLatch) {
+            throw IOException("Disk full")
+        }
+
+        override suspend fun resetQuotaWarningLatch(channel: maya.domain.quota.QuotaChannel) {
+            throw IOException("Disk full")
+        }
+
         override suspend fun clear() {
             throw IOException("Disk full")
         }

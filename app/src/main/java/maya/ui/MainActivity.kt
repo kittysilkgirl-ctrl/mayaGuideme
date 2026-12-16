@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.first
 import maya.BuildConfig
 import maya.core.storage.TinkDataStorePreferencesStore
 import maya.data.camera.CameraXSpatialCaptureGateway
-import maya.data.edge.HttpSpatialEdgeClient
 import maya.data.location.AndroidCellularTelemetryProvider
 import maya.data.location.AndroidCompassSensorProvider
 import maya.data.location.AndroidNetworkConnectivityProvider
@@ -60,6 +59,9 @@ import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
 import maya.ui.guidance.GuidanceViewModel
+import maya.ui.guidance.dismissAboutSheet
+import maya.ui.guidance.dismissQuotaDialog
+import maya.ui.guidance.openAboutSheet
 import maya.ui.onboarding.ByokApiKeysDialog
 import maya.ui.onboarding.ByokFormValues
 import maya.ui.onboarding.OnboardingViewModel
@@ -128,11 +130,12 @@ class MainActivity : ComponentActivity() {
         val reconcileRepository = SpatialReconciliationRepositoryImpl(
             apiService = SpatialEdgeApiService(),
             endpointConfigProvider = {
-                val overrideUrl = preferencesStore.edgeBaseUrlFlow.first()
-                val overrideKey = preferencesStore.edgeApiKeyFlow.first()
                 SpatialEdgeEndpointConfig(
-                    baseUrl = overrideUrl ?: BuildConfig.MAYA_EDGE_BASE_URL,
-                    bearerApiKey = overrideKey ?: BuildConfig.MAYA_EDGE_API_KEY
+                    baseUrl = BuildConfig.MAYA_EDGE_BASE_URL,
+                    consentGranted = preferencesStore.consentGrantedFlow.first(),
+                    installId = preferencesStore.getOrCreateInstallId(),
+                    geminiApiKey = preferencesStore.geminiApiKeyFlow.first(),
+                    what3wordsApiKey = preferencesStore.what3wordsApiKeyFlow.first()
                 )
             },
             ioDispatcher = Dispatchers.IO
@@ -141,10 +144,7 @@ class MainActivity : ComponentActivity() {
         val resolveUseCase = ResolveGuidanceLocationUseCase(
             locationProvider = locationProvider,
             cellularProvider = cellularProvider,
-            edgeClient = HttpSpatialEdgeClient(
-                diagnosticsLogger = diagnosticsLogger,
-                what3WordsResolver = what3WordsResolver
-            ),
+            edgeClient = maya.domain.edge.LocalGpsAnchoredEdgeClient(),
             diagnosticsLogger = diagnosticsLogger
         )
         val reconcileUseCase = ReconcileLocationUseCase(
@@ -235,19 +235,19 @@ private fun MayaAppRoot(
                     ByokApiKeysDialog(
                         initialValues = ByokFormValues(
                             geminiApiKey = onboardingState.geminiApiKey,
-                            what3wordsApiKey = onboardingState.what3wordsApiKey,
-                            edgeBaseUrl = onboardingState.edgeBaseUrl,
-                            edgeApiKey = onboardingState.edgeApiKey
+                            what3wordsApiKey = onboardingState.what3wordsApiKey
                         ),
                         onSave = { values ->
                             onboardingViewModel.saveByokKeys(
                                 geminiApiKey = values.geminiApiKey,
-                                what3wordsApiKey = values.what3wordsApiKey,
-                                edgeBaseUrl = values.edgeBaseUrl,
-                                edgeApiKey = values.edgeApiKey
+                                what3wordsApiKey = values.what3wordsApiKey
                             )
+                            guidanceViewModel.onByokSettingsClosed()
                         },
-                        onSkip = onboardingViewModel::skipByokSetup
+                        onSkip = {
+                            onboardingViewModel.skipByokSetup()
+                            guidanceViewModel.onByokSettingsClosed()
+                        }
                     )
                 }
             }
@@ -355,6 +355,11 @@ private fun ConsentedGuidanceHost(
             onDismissError = guidanceViewModel::dismissErrorDialog,
             onDismissQuota = guidanceViewModel::dismissQuotaDialog,
             onOpenByokSettings = onOpenByokSettings,
+            onDismissQuotaWarning = guidanceViewModel::onQuotaWarningDismissed,
+            onQuotaWarningOpenSettings = {
+                guidanceViewModel.onQuotaWarningOpenSettings()
+                onOpenByokSettings()
+            },
             onOpenAboutSheet = guidanceViewModel::openAboutSheet,
             onDismissAboutSheet = guidanceViewModel::dismissAboutSheet
         )

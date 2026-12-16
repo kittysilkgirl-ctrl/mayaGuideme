@@ -28,12 +28,14 @@ private const val OSMDROID_TILES_DIR = "tiles"
  *
  * Hardware/UI-verified on Pixel 8 Pro.
  */
+private const val OSMDROID_USER_AGENT = "MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)"
+
 private fun configureOsmDroid(context: Context) {
     val appContext = context.applicationContext
     val basePath = File(appContext.cacheDir, OSMDROID_CACHE_DIR).apply { mkdirs() }
     val tileCache = File(basePath, OSMDROID_TILES_DIR).apply { mkdirs() }
     val config = Configuration.getInstance()
-    config.userAgentValue = appContext.packageName
+    config.userAgentValue = OSMDROID_USER_AGENT
     config.osmdroidBasePath = basePath
     config.osmdroidTileCache = tileCache
 }

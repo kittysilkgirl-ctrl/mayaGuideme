@@ -66,7 +66,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "AQ.Ab8RN6EnterpriseTestKey123",
+            geminiApiKey = "vtx-stub-enterprise-key-123",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -77,9 +77,9 @@ class HttpSpatialEdgeClientTest {
             "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
             recorded.url.toString()
         )
-        assertEquals("AQ.Ab8RN6EnterpriseTestKey123", recorded.header("x-goog-api-key"))
+        assertEquals("vtx-stub-enterprise-key-123", recorded.header("x-goog-api-key"))
         assertNull(recorded.header("Authorization"))
-        assertFalse(recorded.url.toString().contains("AQ.Ab8RN6EnterpriseTestKey123"))
+        assertFalse(recorded.url.toString().contains("vtx-stub-enterprise-key-123"))
 
         val bodyText = recorded.readBodyUtf8()
         assertTrue(bodyText.contains("\"role\":\"user\""))
@@ -205,7 +205,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "AQ.EnterpriseKey",
+            geminiApiKey = "vtx-stub-enterprise-key",
             what3wordsApiKey = "w3w-secret",
             consentGranted = true
         )
@@ -217,7 +217,7 @@ class HttpSpatialEdgeClientTest {
             recorded.url.toString()
         )
         assertEquals("true", recorded.header("X-Consent-Granted"))
-        assertEquals("AQ.EnterpriseKey", recorded.header("X-Gemini-Api-Key"))
+        assertEquals("vtx-stub-enterprise-key", recorded.header("X-Gemini-Api-Key"))
         assertEquals("w3w-secret", recorded.header("X-What3Words-Api-Key"))
         assertTrue(result is GuidanceResult.Success)
         val resolved = (result as GuidanceResult.Success<ResolvedLocation>).value
@@ -237,7 +237,7 @@ class HttpSpatialEdgeClientTest {
                     {
                       "error": {
                         "code": 403,
-                        "message": "Requests to this API aiplatform.googleapis.com method are blocked for AQ.Secret999",
+                        "message": "Requests to this API aiplatform.googleapis.com method are blocked for vtx-stub-999",
                         "status": "PERMISSION_DENIED",
                         "details": [
                           {
@@ -260,7 +260,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "AQ.Secret999",
+            geminiApiKey = "vtx-stub-999",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -302,7 +302,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "AQ.InvalidKey",
+            geminiApiKey = "vtx-stub-invalid",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -341,7 +341,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "AQ.QuotaHitKey",
+            geminiApiKey = "vtx-stub-quota",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -367,8 +367,8 @@ class HttpSpatialEdgeClientTest {
         )
 
         // When
-        val timeoutResult = timeoutClient.resolveLocation(validPayload(), "AQ.Key1", null, true)
-        val unreachableResult = offlineClient.resolveLocation(validPayload(), "AQ.Key1", null, true)
+        val timeoutResult = timeoutClient.resolveLocation(validPayload(), "vtx-stub-1", null, true)
+        val unreachableResult = offlineClient.resolveLocation(validPayload(), "vtx-stub-1", null, true)
 
         // Then
         assertEquals(
@@ -392,7 +392,7 @@ class HttpSpatialEdgeClientTest {
         )
 
         // When
-        val noConsent = client.resolveLocation(validPayload(), "AQ.Key1", null, consentGranted = false)
+        val noConsent = client.resolveLocation(validPayload(), "vtx-stub-1", null, consentGranted = false)
         val unconfigured = client.resolveLocation(validPayload(), geminiApiKey = "  ", what3wordsApiKey = null, true)
 
         // Then

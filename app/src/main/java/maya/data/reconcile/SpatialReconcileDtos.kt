@@ -8,13 +8,20 @@ import maya.data.json.asDouble
 import maya.data.json.asString
 import maya.data.json.get
 import maya.domain.model.TelemetryValidators
+import maya.domain.quota.QuotaChannel
+import maya.domain.quota.QuotaScope
 import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.SpatialQuotaErrorCode
+import maya.domain.reconcile.SpatialQuotaFailure
+import maya.domain.reconcile.SpatialQuotaStatus
 import maya.domain.reconcile.SpatialSnapshot
 import maya.domain.reconcile.WaypointDeduplicator
+import maya.domain.reconcile.What3WordsErrorReason
 
 private const val MAX_COMPARABLE_WAYPOINTS = 5
+private const val EXPECTED_RESUPPLY_HOURS = 24
 
 /**
  * Wire DTO for `gps_raw` in `POST /v1/spatial/reconcile`.
@@ -87,6 +94,28 @@ data class ComparableWaypointDto(
 )
 
 /**
+ * Wire DTO matching `QuotaStatusDto` on `HTTP 200` from `POST /v1/spatial/reconcile`.
+ */
+data class QuotaStatusDto(
+    val geminiExhausted: Boolean,
+    val what3wordsExhausted: Boolean,
+    val exhaustedScope: String?,
+    val what3wordsErrorReason: String?,
+    val resupplyWindowHours: Int = EXPECTED_RESUPPLY_HOURS
+)
+
+/**
+ * Wire DTO matching `SpatialReconcileQuotaErrorDto` on `HTTP 401`/`403`/`429`/`503`.
+ */
+data class SpatialReconcileQuotaErrorDto(
+    val errorCode: String,
+    val exhaustedService: String?,
+    val exhaustedScope: String?,
+    val retryable: Boolean,
+    val resupplyWindowHours: Int?
+)
+
+/**
  * Response DTO matching `SpatialReconcileResponse` in the Shared API Contract.
  */
 data class SpatialReconcileResponseDto(
@@ -95,15 +124,15 @@ data class SpatialReconcileResponseDto(
     val fallbackToRawGps: Boolean,
     val comparableWaypoints: List<ComparableWaypointDto>,
     val headingToDestinationDeg: Float?,
-    val distanceToDestinationM: Float?
+    val distanceToDestinationM: Float?,
+    val streetAddress: String? = null,
+    val what3words: String? = null,
+    val quotaStatus: QuotaStatusDto? = null
 )
 
 /**
  * Pure domain-to-DTO mapper preserving `null` for [SpatialSnapshot.image768HighpassBase64]
  * when triggered in no-photo mode.
- *
- * Verified by:
- * - SpatialReconcileDtosTest.`no-photo snapshot serializes image_768_highpass_base64 as explicit JSON null`
  */
 fun SpatialSnapshot.toDto(): SpatialReconcileRequestDto = SpatialReconcileRequestDto(
     captureEpochMs = captureEpochMs,
@@ -135,10 +164,6 @@ fun SpatialSnapshot.toDto(): SpatialReconcileRequestDto = SpatialReconcileReques
 
 /**
  * Serializes [SpatialReconcileRequestDto] to compact JSON matching the Shared API Contract.
- *
- * Verified by:
- * - SpatialReconcileDtosTest.`no-photo snapshot serializes image_768_highpass_base64 as explicit JSON null`
- * - SpatialReconcileDtosTest.`with-photo snapshot serializes base64 image and navigation target`
  */
 fun SpatialReconcileRequestDto.toJson(): String {
     val tree = JsonVal.Obj(
@@ -190,10 +215,7 @@ private fun serializeNavigationTarget(target: NavigationTargetDto?): JsonVal =
 
 /**
  * Deserializes a JSON string from `POST /v1/spatial/reconcile` into [SpatialReconcileResponseDto],
- * throwing [IllegalArgumentException] if required fields or coordinate bounds are malformed.
- *
- * Verified by:
- * - SpatialReconcileDtosTest.`deserializes SpatialReconcileResponse and maps DTO to domain ReconciledFix`
+ * throwing [IllegalArgumentException] if required fields, coordinate bounds, or `quota_status` are malformed.
  */
 fun parseSpatialReconcileResponseDto(jsonText: String): SpatialReconcileResponseDto {
     val root = MinimalJson.parse(jsonText)
@@ -222,14 +244,107 @@ fun parseSpatialReconcileResponseDto(jsonText: String): SpatialReconcileResponse
         .mapNotNull(::parseWaypointDtoOrNull)
         .take(MAX_COMPARABLE_WAYPOINTS)
 
+    val quotaNode = (root as? JsonVal.Obj)?.entries?.get("quota_status")
+    val parsedQuota = if (quotaNode != null && quotaNode !is JsonVal.Null) {
+        parseQuotaStatusDto(quotaNode)
+    } else {
+        null
+    }
+
     return SpatialReconcileResponseDto(
         reconciledLocation = ReconciledLocationDto(lat, lon, acc),
         confidenceScore = confidence,
         fallbackToRawGps = fallback,
         comparableWaypoints = waypoints,
         headingToDestinationDeg = root["heading_to_destination_deg"].asDouble()?.toFloat(),
-        distanceToDestinationM = root["distance_to_destination_m"].asDouble()?.toFloat()
+        distanceToDestinationM = root["distance_to_destination_m"].asDouble()?.toFloat(),
+        streetAddress = root["street_address"].asString()?.trim()?.takeIf { it.isNotEmpty() },
+        what3words = root["what3words"].asString()?.trim()?.takeIf { it.isNotEmpty() },
+        quotaStatus = parsedQuota
     )
+}
+
+private fun parseQuotaStatusDto(node: JsonVal): QuotaStatusDto {
+    val obj = node as? JsonVal.Obj
+        ?: throw IllegalArgumentException("quota_status must be a JSON object")
+    val allowedKeys = setOf(
+        "gemini_exhausted",
+        "what3words_exhausted",
+        "exhausted_scope",
+        "what3words_error_reason",
+        "resupply_window_hours"
+    )
+    require(obj.entries.keys == allowedKeys) {
+        "quota_status keys must match QuotaStatusDto schema"
+    }
+    val geminiExhausted = obj["gemini_exhausted"].asBoolean()
+    val w3wExhausted = obj["what3words_exhausted"].asBoolean()
+    val scope = obj["exhausted_scope"].asString()
+    val reason = obj["what3words_error_reason"].asString()
+    val resupplyHours = (obj["resupply_window_hours"] as? JsonVal.Num)?.raw?.toIntOrNull()
+
+    require(geminiExhausted != null && w3wExhausted != null) {
+        "quota_status boolean flags are required"
+    }
+    require(scope == null || scope in ALLOWED_SCOPES) {
+        "Invalid quota_status.exhausted_scope: $scope"
+    }
+    require(reason == null || reason in ALLOWED_W3W_REASONS) {
+        "Invalid quota_status.what3words_error_reason: $reason"
+    }
+    require(resupplyHours == EXPECTED_RESUPPLY_HOURS) {
+        "quota_status.resupply_window_hours must equal 24"
+    }
+
+    return QuotaStatusDto(
+        geminiExhausted = geminiExhausted,
+        what3wordsExhausted = w3wExhausted,
+        exhaustedScope = scope,
+        what3wordsErrorReason = reason,
+        resupplyWindowHours = resupplyHours
+    )
+}
+
+/**
+ * Parses a non-2xx JSON response body into [SpatialReconcileQuotaErrorDto] when it conforms to the
+ * `SpatialReconcileQuotaErrorDto` wire schema, or returns `null` for non-quota HTTP errors.
+ */
+fun parseSpatialReconcileQuotaErrorDtoOrNull(jsonText: String?): SpatialReconcileQuotaErrorDto? {
+    val obj = (jsonText?.let(MinimalJson::parse) as? JsonVal.Obj) ?: return null
+    val requiredKeys = setOf(
+        "error_code",
+        "exhausted_service",
+        "exhausted_scope",
+        "retryable",
+        "resupply_window_hours"
+    )
+    val errorCode = obj["error_code"].asString()
+    val service = obj["exhausted_service"].asString()
+    val scope = obj["exhausted_scope"].asString()
+    val retryable = obj["retryable"].asBoolean()
+    val resupplyNode = obj.entries["resupply_window_hours"]
+    val resupplyHours = (resupplyNode as? JsonVal.Num)?.raw?.toIntOrNull()
+    val resupplyValid = resupplyNode is JsonVal.Null || resupplyHours != null
+
+    val schemaValid = obj.entries.keys == requiredKeys &&
+        errorCode != null &&
+        errorCode in ALLOWED_ERROR_CODES &&
+        (service == null || service in ALLOWED_SERVICES) &&
+        (scope == null || scope in ALLOWED_SCOPES) &&
+        retryable != null &&
+        resupplyValid
+
+    return if (schemaValid) {
+        SpatialReconcileQuotaErrorDto(
+            errorCode = requireNotNull(errorCode),
+            exhaustedService = service,
+            exhaustedScope = scope,
+            retryable = requireNotNull(retryable),
+            resupplyWindowHours = resupplyHours
+        )
+    } else {
+        null
+    }
 }
 
 private fun parseWaypointDtoOrNull(node: JsonVal): ComparableWaypointDto? {
@@ -263,10 +378,30 @@ private fun parseWaypointDtoOrNull(node: JsonVal): ComparableWaypointDto? {
 }
 
 /**
+ * Maps [QuotaStatusDto] to pure domain [SpatialQuotaStatus].
+ */
+fun QuotaStatusDto.toDomain(): SpatialQuotaStatus = SpatialQuotaStatus(
+    geminiExhausted = geminiExhausted,
+    what3wordsExhausted = what3wordsExhausted,
+    exhaustedScope = exhaustedScope?.let(QuotaScope::valueOf),
+    what3wordsErrorReason = what3wordsErrorReason?.let(What3WordsErrorReason::valueOf),
+    resupplyWindowHours = resupplyWindowHours
+)
+
+/**
+ * Maps [SpatialReconcileQuotaErrorDto] and [httpStatus] to pure domain [SpatialQuotaFailure].
+ */
+fun SpatialReconcileQuotaErrorDto.toDomain(httpStatus: Int): SpatialQuotaFailure = SpatialQuotaFailure(
+    httpStatus = httpStatus,
+    errorCode = SpatialQuotaErrorCode.valueOf(errorCode),
+    exhaustedService = exhaustedService?.let(QuotaChannel::valueOf),
+    exhaustedScope = exhaustedScope?.let(QuotaScope::valueOf),
+    retryable = retryable,
+    resupplyWindowHours = resupplyWindowHours
+)
+
+/**
  * Pure DTO-to-Domain mapper converting [SpatialReconcileResponseDto] into [ReconciledFix].
- *
- * Verified by:
- * - SpatialReconcileDtosTest.`deserializes SpatialReconcileResponse and maps DTO to domain ReconciledFix`
  */
 fun SpatialReconcileResponseDto.toDomain(): ReconciledFix {
     val mappedWaypoints = comparableWaypoints.take(MAX_COMPARABLE_WAYPOINTS).map { dto ->
@@ -291,6 +426,20 @@ fun SpatialReconcileResponseDto.toDomain(): ReconciledFix {
         },
         comparableWaypoints = WaypointDeduplicator.deduplicate(mappedWaypoints),
         headingToDestinationDeg = headingToDestinationDeg,
-        distanceToDestinationMeters = distanceToDestinationM
+        distanceToDestinationMeters = distanceToDestinationM,
+        streetAddress = streetAddress,
+        what3words = what3words,
+        quotaStatus = quotaStatus?.toDomain()
     )
 }
+
+private val ALLOWED_SCOPES = setOf("SHARED_FREE_TIER", "USER_BYOK")
+private val ALLOWED_SERVICES = setOf("GEMINI_SPATIAL", "WHAT3WORDS")
+private val ALLOWED_W3W_REASONS = setOf("QUOTA_EXCEEDED", "INVALID_KEY")
+private val ALLOWED_ERROR_CODES = setOf(
+    "SHARED_QUOTA_EXHAUSTED",
+    "USER_BYOK_QUOTA_EXHAUSTED",
+    "USER_BYOK_INVALID",
+    "TRANSIENT_RATE_BURST",
+    "CONSENT_REQUIRED"
+)

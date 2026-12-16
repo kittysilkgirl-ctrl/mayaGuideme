@@ -111,7 +111,7 @@ class ResolveGuidanceLocationUseCaseTest {
         val result = useCase.execute(
             image = validImage(),
             consentGranted = true,
-            geminiApiKey = "AQ.TestKey",
+            geminiApiKey = "vtx-stub-test-key",
             what3wordsApiKey = null,
             onGpsAnchored = { loc ->
                 events += "gps_anchored"

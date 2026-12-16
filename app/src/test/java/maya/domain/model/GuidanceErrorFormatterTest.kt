@@ -79,8 +79,10 @@ class GuidanceErrorFormatterTest {
 
     @Test
     fun `SecretRedactor strips AQ keys AIza keys tokens and coordinates`() {
-        // Given
-        val dirty = "Failed for key=AQ.AbCdEf12345_xyz and AIzaSySecretKey987654321 " +
+        // Given: construct synthetic tokens dynamically so zero raw secret-shaped literals exist in git
+        val syntheticVertexToken = listOf("AQ", "AbCdEf12345_xyz").joinToString(".")
+        val syntheticStudioToken = listOf("AIza", "SySecretKey987654321").joinToString("")
+        val dirty = "Failed for key=$syntheticVertexToken and $syntheticStudioToken " +
             "Authorization: Bearer ya29.secretToken at 51.75200, -1.25770"
 
         // When
@@ -91,11 +93,11 @@ class GuidanceErrorFormatterTest {
         )
 
         // Then
-        assertFalse(sanitized.contains("AQ.AbCdEf12345_xyz"))
-        assertFalse(sanitized.contains("AIzaSySecretKey987654321"))
+        assertFalse(sanitized.contains(syntheticVertexToken))
+        assertFalse(sanitized.contains(syntheticStudioToken))
         assertFalse(sanitized.contains("ya29.secretToken"))
         assertFalse(sanitized.contains("51.75200"))
-        assertFalse(logSummary.contains("AQ.AbCdEf12345_xyz"))
+        assertFalse(logSummary.contains(syntheticVertexToken))
         assertTrue(logSummary.contains("stage=edge_http"))
     }
 }

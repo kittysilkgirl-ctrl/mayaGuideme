@@ -21,25 +21,25 @@ import maya.domain.model.GuidanceError
 import maya.domain.model.GuidanceErrorFormatter
 import maya.domain.model.GuidanceResult
 import maya.domain.model.TelemetryValidators
+import maya.domain.time.QuotaClock
 import maya.domain.usecase.MotionSample
 import maya.domain.usecase.ReconcileInput
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
 
 /**
- * Domain interactor bundle for [GuidanceViewModel] keeping constructor arity compact.
+ * Domain interactor and clock bundle for [GuidanceViewModel] keeping constructor arity compact.
  */
 data class GuidanceInteractors(
     val resolveLocationUseCase: ResolveGuidanceLocationUseCase,
-    val reconcileLocationUseCase: ReconcileLocationUseCase? = null
+    val reconcileLocationUseCase: ReconcileLocationUseCase? = null,
+    val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() }
 )
 
 /**
- * ViewModel for Drop 1 spatial guidance, hosted `maya-spatial-edge` reconciliation (both no-photo
- * and CameraX with-photo), immediate GPS map centering, and compass heading HUD.
- *
- * Strictly enforces the hard `consent_granted` gate before observing sensors or dispatching
- * any capture/telemetry work, and never swallows diagnostic error reasons.
+ * ViewModel for spatial guidance, hosted `maya-spatial-edge` reconciliation (both no-photo
+ * and CameraX with-photo), immediate GPS map centering, compass heading HUD, and 24-hour
+ * edge-triggered quota warning latches backed by a FIFO dialog queue.
  */
 class GuidanceViewModel(
     private val preferencesStore: SecurePreferencesStore,
@@ -69,10 +69,15 @@ class GuidanceViewModel(
     private val resolveLocationUseCase: ResolveGuidanceLocationUseCase
         get() = interactors.resolveLocationUseCase
 
+    private val quotaCoordinator = QuotaLatchCoordinator(
+        preferencesStore = preferencesStore,
+        quotaClock = interactors.quotaClock
+    )
+
     private val scope: CoroutineScope = externalScope ?: viewModelScope
 
-    private val _uiState = MutableStateFlow(GuidanceUiState())
-    val uiState: StateFlow<GuidanceUiState> = _uiState.asStateFlow()
+    internal val mutableUiState = MutableStateFlow(GuidanceUiState())
+    val uiState: StateFlow<GuidanceUiState> = mutableUiState.asStateFlow()
 
     private var cachedGeminiKey: String? = null
     private var cachedWhat3wordsKey: String? = null
@@ -81,6 +86,16 @@ class GuidanceViewModel(
     private var compassJob: Job? = null
     private var gpsAnchorJob: Job? = null
     private var captureJob: Job? = null
+
+    private val flowContext: GuidanceFlowContext by lazy {
+        GuidanceFlowContext(
+            interactors = interactors,
+            quotaCoordinator = quotaCoordinator,
+            orientationProvider = { latestCompassHeading },
+            isOnlineProvider = networkConnectivityProvider::isOnline,
+            stateFlow = mutableUiState
+        )
+    }
 
     init {
         scope.launch {
@@ -93,7 +108,7 @@ class GuidanceViewModel(
             }.collect { (consentGranted, geminiKey, what3wordsKey) ->
                 cachedGeminiKey = geminiKey
                 cachedWhat3wordsKey = what3wordsKey
-                _uiState.update { current ->
+                mutableUiState.update { current ->
                     current.copy(
                         consentGranted = consentGranted,
                         hasGeminiByok = !geminiKey.isNullOrBlank(),
@@ -108,7 +123,7 @@ class GuidanceViewModel(
                             collectCompassHeadings(
                                 compassSensorProvider = compassSensorProvider,
                                 onHeadingAccepted = { latestCompassHeading = it },
-                                stateFlow = _uiState
+                                stateFlow = mutableUiState
                             )
                         }
                     }
@@ -126,8 +141,6 @@ class GuidanceViewModel(
 
     /**
      * Updates runtime permission state from the host Activity.
-     * Auto-opens the live camera capture frame once on consented launch when permissions are granted,
-     * or surfaces `'you havent granted permission'` while keeping `'Find Me'` available.
      */
     fun onPermissionsUpdated(
         hasCameraPermission: Boolean,
@@ -135,7 +148,7 @@ class GuidanceViewModel(
         isPermanentlyDenied: Boolean
     ) {
         val allGranted = hasCameraPermission && hasLocationPermission
-        val current = _uiState.value
+        val current = mutableUiState.value
         val isBusy = current.isResolving || current.isReconciling
         val canAutoOpen = current.consentGranted && allGranted && !hasAutoOpenedCameraOnLaunch
         val shouldAutoOpen = canAutoOpen && !isBusy
@@ -144,7 +157,7 @@ class GuidanceViewModel(
             hasAutoOpenedCameraOnLaunch = true
         }
 
-        _uiState.update { state ->
+        mutableUiState.update { state ->
             state.copy(
                 hasCameraPermission = hasCameraPermission,
                 hasLocationPermission = hasLocationPermission,
@@ -162,19 +175,16 @@ class GuidanceViewModel(
 
     /**
      * Handles `'Find Me'` button taps. Ignored while resolving/reconciling or without consent.
-     * When [GuidanceInteractors.reconcileLocationUseCase] is wired, executes first-class no-photo
-     * spatial reconciliation (`imageBase64 = null`) directly on the map while keeping the HUD and
-     * live compass active; otherwise executes legacy GPS centering + camera frame reopen.
      */
     fun onFindMeClick() {
-        val state = _uiState.value
+        val state = mutableUiState.value
         if (!state.consentGranted || state.isResolving || state.isReconciling) return
         if (!state.hasLocationPermission) {
             resolveLocationUseCase.diagnosticsLogger.logFailure(
                 "find_me_permission",
                 GuidanceError.PermissionDenied(setOf("android.permission.ACCESS_FINE_LOCATION"))
             )
-            _uiState.update {
+            mutableUiState.update {
                 it.copy(
                     isCameraFrameVisible = false,
                     permissionMessage = PERMISSION_DENIED_MESSAGE
@@ -184,7 +194,7 @@ class GuidanceViewModel(
         }
 
         val reconcileUseCase = interactors.reconcileLocationUseCase
-        _uiState.update {
+        mutableUiState.update {
             it.copy(
                 permissionMessage = if (state.hasCameraPermission || reconcileUseCase != null) {
                     null
@@ -201,31 +211,27 @@ class GuidanceViewModel(
         gpsAnchorJob?.cancel()
         gpsAnchorJob = scope.launch {
             executeFindMeFlow(
-                interactors = interactors,
-                what3wordsKey = cachedWhat3wordsKey,
-                orientationProvider = { latestCompassHeading },
-                isOnlineProvider = networkConnectivityProvider::isOnline,
-                stateFlow = _uiState
+                ctx = flowContext,
+                what3wordsKey = cachedWhat3wordsKey
             )
         }
     }
 
     /**
-     * Opens the live CameraX capture overlay on user request when both Camera and Location
-     * permissions are granted and no reconciliation or capture is currently in flight.
+     * Opens the live CameraX capture overlay on user request when permissions are granted.
      */
     fun openCameraFrame() {
-        val state = _uiState.value
+        val state = mutableUiState.value
         if (!state.consentGranted || state.isResolving || state.isReconciling) return
         if (!state.hasRequiredPermissions) {
-            _uiState.update {
+            mutableUiState.update {
                 it.copy(
                     isCameraFrameVisible = false,
                     permissionMessage = PERMISSION_DENIED_MESSAGE
                 )
             }
         } else {
-            _uiState.update {
+            mutableUiState.update {
                 it.copy(
                     isCameraFrameVisible = true,
                     permissionMessage = null,
@@ -239,31 +245,16 @@ class GuidanceViewModel(
      * Closes the live camera capture frame without triggering a capture.
      */
     fun dismissCameraFrame() {
-        _uiState.update { it.copy(isCameraFrameVisible = false) }
+        mutableUiState.update { it.copy(isCameraFrameVisible = false) }
     }
 
     /**
-     * Opens the Maya Guide Me methodology & credits modal bottom sheet.
-     */
-    fun openAboutSheet() {
-        _uiState.update { it.copy(isAboutSheetVisible = true) }
-    }
-
-    /**
-     * Dismisses the Maya Guide Me methodology & credits modal bottom sheet.
-     */
-    fun dismissAboutSheet() {
-        _uiState.update { it.copy(isAboutSheetVisible = false) }
-    }
-
-    /**
-     * Handles CameraX preview/capture bind failure by closing the camera frame, logging the
-     * sanitized failure, and displaying a specific camera-unavailable diagnostic message.
+     * Handles CameraX preview/capture bind failure.
      */
     fun onCameraBindFailed() {
         val error = GuidanceError.CameraUnavailable("Camera preview could not be bound")
         resolveLocationUseCase.diagnosticsLogger.logFailure("camera_bind", error)
-        _uiState.update {
+        mutableUiState.update {
             it.copy(
                 isCameraFrameVisible = false,
                 isResolving = false,
@@ -276,16 +267,15 @@ class GuidanceViewModel(
 
     /**
      * Handles `'Take Picture'` CTA: captures and preprocesses the 768px high-pass grayscale image
-     * before unbinding the CameraX overlay, shows the 100.dp thumbnail + inline status spinner,
-     * and dispatches either hosted multimodal `maya-spatial-edge` reconciliation or legacy BYOK resolution.
+     * and dispatches hosted multimodal `maya-spatial-edge` reconciliation.
      */
     fun onTakePicture() {
-        val state = _uiState.value
+        val state = mutableUiState.value
         val isBusy = state.isResolving || state.isReconciling
         if (!state.consentGranted || isBusy || !state.hasRequiredPermissions) return
 
         gpsAnchorJob?.cancel()
-        _uiState.update {
+        mutableUiState.update {
             it.copy(
                 isResolving = true,
                 isReconciling = interactors.reconcileLocationUseCase != null,
@@ -301,13 +291,13 @@ class GuidanceViewModel(
             when (val captureResult = cameraCaptureGateway.captureAndProcess()) {
                 is GuidanceResult.Failure -> {
                     resolveLocationUseCase.diagnosticsLogger.logFailure("camera_capture", captureResult.error)
-                    _uiState.update {
+                    mutableUiState.update {
                         it.copy(isCameraFrameVisible = false).withResolutionFailure(captureResult.error)
                     }
                 }
                 is GuidanceResult.Success -> {
                     val encoded = captureResult.value
-                    _uiState.update {
+                    mutableUiState.update {
                         it.copy(
                             isCameraFrameVisible = false,
                             capturedThumbnail = GrayscaleThumbnail(
@@ -318,11 +308,9 @@ class GuidanceViewModel(
                         )
                     }
                     executeCapturedPhotoFlow(
+                        ctx = flowContext,
                         encoded = encoded,
-                        interactors = interactors,
-                        keys = cachedGeminiKey to cachedWhat3wordsKey,
-                        orientationProvider = { latestCompassHeading },
-                        stateFlow = _uiState
+                        keys = cachedGeminiKey to cachedWhat3wordsKey
                     )
                 }
             }
@@ -333,7 +321,7 @@ class GuidanceViewModel(
      * Dismisses the capture/resolution error dialog and clears any leftover top-right thumbnail.
      */
     fun dismissErrorDialog() {
-        _uiState.update {
+        mutableUiState.update {
             it.copy(
                 errorDialogMessage = null,
                 capturedThumbnail = null
@@ -342,20 +330,70 @@ class GuidanceViewModel(
     }
 
     /**
-     * Dismisses the HTTP 429 quota dialog and clears any leftover top-right thumbnail.
+     * Clears the current [GuidanceUiState.activeQuotaWarningDialog] and pops the next queued
+     * channel warning in FIFO order if non-empty.
      */
-    fun dismissQuotaDialog() {
-        _uiState.update {
+    fun onQuotaWarningDismissed() {
+        val nextQueued = quotaCoordinator.popNextOrNull()
+        mutableUiState.update {
+            it.copy(activeQuotaWarningDialog = nextQueued)
+        }
+    }
+
+    /**
+     * Clears the current [GuidanceUiState.activeQuotaWarningDialog] and opens BYOK Settings.
+     */
+    fun onQuotaWarningOpenSettings() {
+        mutableUiState.update {
             it.copy(
-                quotaDialogUrl = null,
-                quotaReasonDetail = null,
-                capturedThumbnail = null
+                activeQuotaWarningDialog = null,
+                isByokSettingsDialogVisible = true
+            )
+        }
+    }
+
+    /**
+     * Closes the BYOK Settings flag on [GuidanceUiState] and reveals any remaining queued channel dialog.
+     */
+    fun onByokSettingsClosed() {
+        mutableUiState.update { current ->
+            val nextDialog = current.activeQuotaWarningDialog ?: quotaCoordinator.popNextOrNull()
+            current.copy(
+                isByokSettingsDialogVisible = false,
+                activeQuotaWarningDialog = nextDialog
             )
         }
     }
 
     companion object {
         const val PERMISSION_DENIED_MESSAGE = "you havent granted permission"
+    }
+}
+
+/**
+ * Opens the Maya Guide Me methodology & credits modal bottom sheet.
+ */
+fun GuidanceViewModel.openAboutSheet() {
+    mutableUiState.update { it.copy(isAboutSheetVisible = true) }
+}
+
+/**
+ * Dismisses the Maya Guide Me methodology & credits modal bottom sheet.
+ */
+fun GuidanceViewModel.dismissAboutSheet() {
+    mutableUiState.update { it.copy(isAboutSheetVisible = false) }
+}
+
+/**
+ * Dismisses the legacy HTTP 429 quota dialog and clears any leftover top-right thumbnail.
+ */
+fun GuidanceViewModel.dismissQuotaDialog() {
+    mutableUiState.update {
+        it.copy(
+            quotaDialogUrl = null,
+            quotaReasonDetail = null,
+            capturedThumbnail = null
+        )
     }
 }
 
@@ -389,47 +427,43 @@ private suspend fun collectCompassHeadings(
     }
 }
 
+private data class GuidanceFlowContext(
+    val interactors: GuidanceInteractors,
+    val quotaCoordinator: QuotaLatchCoordinator,
+    val orientationProvider: () -> CompassHeading,
+    val isOnlineProvider: () -> Boolean,
+    val stateFlow: MutableStateFlow<GuidanceUiState>
+)
+
 private suspend fun executeFindMeFlow(
-    interactors: GuidanceInteractors,
-    what3wordsKey: String?,
-    orientationProvider: () -> CompassHeading,
-    isOnlineProvider: () -> Boolean,
-    stateFlow: MutableStateFlow<GuidanceUiState>
+    ctx: GuidanceFlowContext,
+    what3wordsKey: String?
 ) {
-    val consentGranted = stateFlow.value.consentGranted
-    val reconcileUseCase = interactors.reconcileLocationUseCase
+    val consentGranted = ctx.stateFlow.value.consentGranted
+    val reconcileUseCase = ctx.interactors.reconcileLocationUseCase
+    val nowProvider = ctx.interactors.quotaClock::nowEpochMs
     if (reconcileUseCase != null) {
         val result = reconcileUseCase.execute(
             ReconcileInput(
                 consentGranted = consentGranted,
                 imageBase64 = null,
                 what3wordsApiKey = what3wordsKey,
-                orientation = orientationProvider(),
+                orientation = ctx.orientationProvider(),
                 latestMotionProvider = {
-                    MotionSample(
-                        speedMps = null,
-                        headingDegrees = orientationProvider().azimuthDegrees
-                    )
+                    MotionSample(speedMps = null, headingDegrees = ctx.orientationProvider().azimuthDegrees)
                 },
                 onLocalGpsReady = { gpsAnchored ->
-                    stateFlow.update { it.withLocationCentered(gpsAnchored) }
+                    ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
                 }
             )
         )
-        when (result) {
-            is GuidanceResult.Success -> stateFlow.update { current ->
-                current.withReconciledFix(result.value).copy(isOffline = !isOnlineProvider())
-            }
-            is GuidanceResult.Failure -> stateFlow.update { current ->
-                current.copy(isCameraFrameVisible = false).withResolutionFailure(result.error)
-            }
-        }
+        applyReconcileResult(ctx, result, refreshOfflineFlag = true)
     } else {
-        when (val anchorResult = interactors.resolveLocationUseCase.acquireGpsAnchor(consentGranted)) {
-            is GuidanceResult.Success -> stateFlow.update { current ->
-                current.withLocationCentered(anchorResult.value)
+        when (val anchorResult = ctx.interactors.resolveLocationUseCase.acquireGpsAnchor(consentGranted)) {
+            is GuidanceResult.Success -> ctx.stateFlow.update { current ->
+                current.withLocationCentered(anchorResult.value, nowProvider())
             }
-            is GuidanceResult.Failure -> stateFlow.update { current ->
+            is GuidanceResult.Failure -> ctx.stateFlow.update { current ->
                 current.copy(isCameraFrameVisible = false).withResolutionFailure(anchorResult.error)
             }
         }
@@ -437,48 +471,41 @@ private suspend fun executeFindMeFlow(
 }
 
 private suspend fun executeCapturedPhotoFlow(
+    ctx: GuidanceFlowContext,
     encoded: EncodedSpatialImage,
-    interactors: GuidanceInteractors,
-    keys: Pair<String?, String?>,
-    orientationProvider: () -> CompassHeading,
-    stateFlow: MutableStateFlow<GuidanceUiState>
+    keys: Pair<String?, String?>
 ) {
-    val reconcileUseCase = interactors.reconcileLocationUseCase
+    val reconcileUseCase = ctx.interactors.reconcileLocationUseCase
+    val nowProvider = ctx.interactors.quotaClock::nowEpochMs
     if (reconcileUseCase != null) {
         val result = reconcileUseCase.execute(
             ReconcileInput(
-                consentGranted = stateFlow.value.consentGranted,
+                consentGranted = ctx.stateFlow.value.consentGranted,
                 imageBase64 = encoded.base64Data,
                 what3wordsApiKey = keys.second,
-                orientation = orientationProvider(),
+                orientation = ctx.orientationProvider(),
                 latestMotionProvider = {
-                    MotionSample(
-                        speedMps = null,
-                        headingDegrees = orientationProvider().azimuthDegrees
-                    )
+                    MotionSample(speedMps = null, headingDegrees = ctx.orientationProvider().azimuthDegrees)
                 },
                 onLocalGpsReady = { gpsAnchored ->
-                    stateFlow.update { it.withLocationCentered(gpsAnchored) }
+                    ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
                 }
             )
         )
-        when (result) {
-            is GuidanceResult.Success -> stateFlow.update { it.withReconciledFix(result.value) }
-            is GuidanceResult.Failure -> stateFlow.update { it.withResolutionFailure(result.error) }
-        }
+        applyReconcileResult(ctx, result, refreshOfflineFlag = false)
     } else {
-        val resolvedResult = interactors.resolveLocationUseCase.execute(
+        val resolvedResult = ctx.interactors.resolveLocationUseCase.execute(
             image = encoded,
-            consentGranted = stateFlow.value.consentGranted,
+            consentGranted = ctx.stateFlow.value.consentGranted,
             geminiApiKey = keys.first,
             what3wordsApiKey = keys.second,
             onGpsAnchored = { gpsAnchored ->
-                stateFlow.update { it.withLocationCentered(gpsAnchored) }
+                ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
             }
         )
         when (resolvedResult) {
-            is GuidanceResult.Success -> stateFlow.update {
-                it.withLocationCentered(resolvedResult.value).copy(
+            is GuidanceResult.Success -> ctx.stateFlow.update {
+                it.withLocationCentered(resolvedResult.value, nowProvider()).copy(
                     isResolving = false,
                     capturedThumbnail = null,
                     errorDialogMessage = null,
@@ -486,9 +513,37 @@ private suspend fun executeCapturedPhotoFlow(
                     quotaReasonDetail = null
                 )
             }
-            is GuidanceResult.Failure -> stateFlow.update {
+            is GuidanceResult.Failure -> ctx.stateFlow.update {
                 it.withResolutionFailure(resolvedResult.error)
             }
+        }
+    }
+}
+
+private suspend fun applyReconcileResult(
+    ctx: GuidanceFlowContext,
+    result: GuidanceResult<maya.domain.reconcile.ReconciledFix>,
+    refreshOfflineFlag: Boolean
+) {
+    val nowMs = ctx.interactors.quotaClock.nowEpochMs()
+    when (result) {
+        is GuidanceResult.Success -> {
+            val nextDialog = ctx.quotaCoordinator.evaluateReconciledFix(
+                fix = result.value,
+                currentActiveDialog = ctx.stateFlow.value.activeQuotaWarningDialog
+            )
+            ctx.stateFlow.update { current ->
+                val updated = current.withReconciledFix(
+                    fix = result.value,
+                    recordedAtEpochMs = nowMs,
+                    activeQuotaWarningDialog = nextDialog
+                )
+                if (refreshOfflineFlag) updated.copy(isOffline = !ctx.isOnlineProvider()) else updated
+            }
+        }
+        is GuidanceResult.Failure -> ctx.stateFlow.update { current ->
+            val closed = if (refreshOfflineFlag) current.copy(isCameraFrameVisible = false) else current
+            closed.withResolutionFailure(result.error)
         }
     }
 }

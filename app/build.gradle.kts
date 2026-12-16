@@ -34,18 +34,9 @@ android {
         val edgeBaseUrl = (
             localProperties.getProperty("MAYA_EDGE_BASE_URL")
                 ?: System.getenv("MAYA_EDGE_BASE_URL")
-                ?: ""
-            ).trim()
-        val secretKeyFile = rootProject.file(".secrets/edge_api_key")
-        val fileApiKey = if (secretKeyFile.isFile) secretKeyFile.readText().trim() else null
-        val edgeApiKey = (
-            localProperties.getProperty("MAYA_EDGE_API_KEY")
-                ?: System.getenv("MAYA_EDGE_API_KEY")
-                ?: fileApiKey
-                ?: ""
+                ?: "https://maya-spatial-edge-928564132613.europe-west2.run.app"
             ).trim()
         buildConfigField("String", "MAYA_EDGE_BASE_URL", escapeBuildConfigString(edgeBaseUrl))
-        buildConfigField("String", "MAYA_EDGE_API_KEY", escapeBuildConfigString(edgeApiKey))
     }
 
     buildTypes {

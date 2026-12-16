@@ -1,4 +1,4 @@
-"""Official google-genai structured spatial reconciliation client (photo & no-photo modes)."""
+"""Official google-genai spatial reconciliation client with BYOK routing & quota classification."""
 
 from __future__ import annotations
 
@@ -6,15 +6,49 @@ import asyncio
 import base64
 import json
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from google import genai
 from google.genai import types
 
 from app.geo import OsmCandidate
-from app.schemas import SpatialReconcileRequest, SpatialReconcileResponse
+from app.schemas import (
+    GeminiSpatialDraft,
+    QuotaScopeLiteral,
+    SpatialReconcileQuotaErrorDto,
+    SpatialReconcileRequest,
+    SpatialReconcileResponse,
+)
 
 logger = logging.getLogger("maya_spatial_edge.gemini")
+
+
+class SpatialQuotaHttpError(Exception):
+    """Typed quota, auth, or consent error mapped directly to SpatialReconcileQuotaErrorDto."""
+
+    def __init__(self, http_status: int, dto: SpatialReconcileQuotaErrorDto) -> None:
+        super().__init__(dto.error_code)
+        self.http_status = http_status
+        self.dto = dto
+
+
+_DAILY_QUOTA_MARKERS = (
+    "perday",
+    "per_day",
+    "requests per day",
+    "per day",
+    "daily",
+    "-rpd",
+)
+
+_INVALID_KEY_MARKERS = (
+    "api_key_invalid",
+    "invalid_api_key",
+    "api key not valid",
+    "api key expired",
+    "bad api key",
+)
 
 _GEMINI_RESPONSE_SCHEMA = types.Schema(
     type=types.Type.OBJECT,
@@ -33,6 +67,10 @@ _GEMINI_RESPONSE_SCHEMA = types.Schema(
                 "longitude": types.Schema(type=types.Type.NUMBER),
                 "accuracy_m": types.Schema(type=types.Type.NUMBER),
             },
+        ),
+        "street_address": types.Schema(
+            type=types.Type.STRING,
+            nullable=True,
         ),
         "confidence_score": types.Schema(type=types.Type.NUMBER),
         "fallback_to_raw_gps": types.Schema(type=types.Type.BOOLEAN),
@@ -70,13 +108,88 @@ _GEMINI_RESPONSE_SCHEMA = types.Schema(
 )
 
 
+def classify_gemini_upstream_error(
+    exc: Exception,
+    scope: QuotaScopeLiteral,
+) -> SpatialQuotaHttpError | None:
+    """
+    Classifies upstream google-genai errors into SpatialReconcileQuotaErrorDto without logging keys:
+    - Personal BYOK 401/403 or 400 API_KEY_INVALID -> HTTP 401 USER_BYOK_INVALID
+    - HTTP 429 with PerDay / daily quota violation -> HTTP 429 SHARED_QUOTA_EXHAUSTED or USER_BYOK_QUOTA_EXHAUSTED (24h)
+    - HTTP 429 with PerMinute / short burst violation -> HTTP 429 TRANSIENT_RATE_BURST (retryable=True, window=None)
+    - Any other transient upstream failure -> None (caller falls back to grounded raw GPS).
+    """
+    raw_code = getattr(exc, "code", None)
+    if raw_code is None:
+        raw_code = getattr(exc, "status_code", None)
+    status_code = raw_code if isinstance(raw_code, int) else None
+
+    parts_to_scan: list[str] = []
+    for attr in ("response_json", "details", "message"):
+        val = getattr(exc, attr, None)
+        if val is not None:
+            try:
+                parts_to_scan.append(
+                    json.dumps(val) if isinstance(val, (dict, list)) else str(val)
+                )
+            except TypeError:
+                parts_to_scan.append(str(val))
+    parts_to_scan.append(type(exc).__name__)
+    blob = " ".join(parts_to_scan).lower()
+
+    if scope == "USER_BYOK":
+        is_key_rejected = status_code in (401, 403) or (
+            status_code == 400 and any(marker in blob for marker in _INVALID_KEY_MARKERS)
+        )
+        if is_key_rejected:
+            return SpatialQuotaHttpError(
+                http_status=401,
+                dto=SpatialReconcileQuotaErrorDto(
+                    error_code="USER_BYOK_INVALID",
+                    exhausted_service="GEMINI_SPATIAL",
+                    exhausted_scope="USER_BYOK",
+                    retryable=False,
+                    resupply_window_hours=None,
+                ),
+            )
+
+    if status_code == 429 or "resource_exhausted" in blob:
+        is_daily = any(marker in blob for marker in _DAILY_QUOTA_MARKERS)
+        if is_daily:
+            error_code = (
+                "USER_BYOK_QUOTA_EXHAUSTED"
+                if scope == "USER_BYOK"
+                else "SHARED_QUOTA_EXHAUSTED"
+            )
+            return SpatialQuotaHttpError(
+                http_status=429,
+                dto=SpatialReconcileQuotaErrorDto(
+                    error_code=error_code,
+                    exhausted_service="GEMINI_SPATIAL",
+                    exhausted_scope=scope,
+                    retryable=False,
+                    resupply_window_hours=24,
+                ),
+            )
+
+        return SpatialQuotaHttpError(
+            http_status=429,
+            dto=SpatialReconcileQuotaErrorDto(
+                error_code="TRANSIENT_RATE_BURST",
+                exhausted_service="GEMINI_SPATIAL",
+                exhausted_scope=scope,
+                retryable=True,
+                resupply_window_hours=None,
+            ),
+        )
+
+    return None
+
+
 class GeminiSpatialClient:
     """
-    Wraps the official `google-genai` SDK with strict structured JSON output
-    validated against `SpatialReconcileResponse`.
-
-    Supports both Google AI Studio (`AIza*`) keys and Google Enterprise / Vertex AI
-    Express Mode (`AQ.*`) keys automatically.
+    Wraps the official `google-genai` SDK with structured JSON output and ephemeral
+    per-request BYOK override support (zero key persistence or logging).
     """
 
     def __init__(
@@ -85,33 +198,54 @@ class GeminiSpatialClient:
         model_name: str = "gemini-flash-latest",
         timeout_seconds: float = 15.0,
         genai_client: Any | None = None,
+        client_factory: Callable[[str], Any] | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self._model_name = model_name
         self._timeout_seconds = timeout_seconds
-        self._client = genai_client
+        self._shared_client = genai_client
+        self._client_factory = client_factory
 
-    def _get_or_create_client(self) -> Any:
-        if self._client is not None:
-            return self._client
+    @property
+    def configured_api_key(self) -> str:
+        """Returns the configured server-side shared free-tier key (empty if unset)."""
+        return self._api_key
+
+    def _resolve_client_for_call(self, api_key_override: str | None) -> Any:
+        override = (api_key_override or "").strip()
+        if override:
+            if self._client_factory is not None:
+                return self._client_factory(override)
+            return self._create_sdk_client(override)
+
+        if self._shared_client is not None:
+            return self._shared_client
         if not self._api_key:
-            raise RuntimeError("GEMINI_API_KEY is not configured")
-        use_vertex = not self._api_key.startswith("AIza")
-        self._client = genai.Client(
+            raise RuntimeError("GEMINI_FREE_TIER_API_KEY is not configured")
+        if self._client_factory is not None:
+            self._shared_client = self._client_factory(self._api_key)
+        else:
+            self._shared_client = self._create_sdk_client(self._api_key)
+        return self._shared_client
+
+    @staticmethod
+    def _create_sdk_client(raw_key: str) -> Any:
+        use_vertex = raw_key.startswith("AQ.")
+        return genai.Client(
             vertexai=use_vertex,
-            api_key=self._api_key,
+            api_key=raw_key,
         )
-        return self._client
 
     async def reconcile(
         self,
         request: SpatialReconcileRequest,
         osm_candidates: list[OsmCandidate],
-    ) -> SpatialReconcileResponse:
+        api_key_override: str | None = None,
+        scope: QuotaScopeLiteral = "SHARED_FREE_TIER",
+    ) -> GeminiSpatialDraft:
         """
         Executes grounded spatial reconciliation against Gemini using structured JSON output.
-        Includes multimodal image bytes when `image_768_highpass_base64` is provided, or runs
-        spatial/OSM-only reconciliation when `image_768_highpass_base64` is None.
+        Raises SpatialQuotaHttpError on classified 401/429 quota/key responses.
         """
         prompt_text = self._build_grounding_prompt(request, osm_candidates)
         parts: list[Any] = [types.Part.from_text(text=prompt_text)]
@@ -133,35 +267,42 @@ class GeminiSpatialClient:
             thinking_config=types.ThinkingConfig(thinking_budget=0),
         )
 
-        raw_text = await asyncio.wait_for(
-            asyncio.to_thread(self._generate_sync, parts, config),
-            timeout=self._timeout_seconds,
-        )
+        try:
+            raw_text = await asyncio.wait_for(
+                asyncio.to_thread(self._generate_sync, parts, config, api_key_override),
+                timeout=self._timeout_seconds,
+            )
+        except Exception as exc:
+            classified = classify_gemini_upstream_error(exc=exc, scope=scope)
+            if classified is not None:
+                raise classified from exc
+            raise
+
         return self._parse_structured_response(raw_text)
 
     def _generate_sync(
         self,
         parts: list[Any],
         config: types.GenerateContentConfig,
+        api_key_override: str | None,
     ) -> str:
-        client = self._get_or_create_client()
+        client = self._resolve_client_for_call(api_key_override)
         contents = [types.Content(role="user", parts=parts)]
         response = client.models.generate_content(
             model=self._model_name,
             contents=contents,
             config=config,
         )
-        if getattr(response, "parsed", None) is not None:
-            parsed_obj = response.parsed
-            if isinstance(parsed_obj, SpatialReconcileResponse):
-                return parsed_obj.model_dump_json()
+        parsed_obj = getattr(response, "parsed", None)
+        if isinstance(parsed_obj, (GeminiSpatialDraft, SpatialReconcileResponse)):
+            return parsed_obj.model_dump_json()
         text = getattr(response, "text", None)
         if not text:
             raise ValueError("Gemini returned an empty structured response")
         return text
 
     @staticmethod
-    def _parse_structured_response(raw_text: str) -> SpatialReconcileResponse:
+    def _parse_structured_response(raw_text: str) -> GeminiSpatialDraft:
         cleaned = raw_text.strip()
         if cleaned.startswith("```"):
             cleaned = cleaned.removeprefix("```json").removeprefix("```")
@@ -169,7 +310,7 @@ class GeminiSpatialClient:
                 cleaned = cleaned[:-3]
             cleaned = cleaned.strip()
         data = json.loads(cleaned)
-        return SpatialReconcileResponse.model_validate(data)
+        return GeminiSpatialDraft.model_validate(data)
 
     @staticmethod
     def _build_grounding_prompt(
@@ -207,13 +348,15 @@ class GeminiSpatialClient:
             "`overpass_forward_cone_candidates`. "
             "If `mode` is `visual_plus_osm`, cross-check visible signage/architecture in the "
             "attached 768px high-pass grayscale frame against `overpass_forward_cone_candidates` "
-            "to triangulate `reconciled_location`, set `fallback_to_raw_gps` to false when grounded "
-            "with confidence >= 0.5, and select up to 5 comparable_waypoints. "
+            "to triangulate `reconciled_location`, set `street_address` to the grounded street/landmark "
+            "name when present, set `fallback_to_raw_gps` to false when grounded with confidence >= 0.5, "
+            "and select up to 5 comparable_waypoints. "
             "If `mode` is `osm_and_telemetry_only` and `overpass_forward_cone_candidates` is non-empty, "
             "anchor `reconciled_location` near `gps_raw` snapped cleanly to the pedestrian network, "
-            "set `fallback_to_raw_gps` to false with confidence_score between 0.65 and 0.85, and "
-            "select up to 5 real comparable_waypoints along the forward view cone; set "
-            "`fallback_to_raw_gps` to true only if `overpass_forward_cone_candidates` is empty. "
+            "set `street_address` from grounded OSM candidates, set `fallback_to_raw_gps` to false with "
+            "confidence_score between 0.65 and 0.85, and select up to 5 real comparable_waypoints along "
+            "the forward view cone; set `fallback_to_raw_gps` to true only if "
+            "`overpass_forward_cone_candidates` is empty. "
             "Return ONLY compact JSON matching the response schema with zero extra commentary."
         )
         return f"{instructions}\nINPUT_JSON={json.dumps(grounding_context, separators=(',', ':'))}"

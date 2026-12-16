@@ -25,9 +25,12 @@ import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.NavigationTargetPoint
 import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.SpatialQuotaErrorCarrier
+import maya.domain.reconcile.SpatialQuotaErrorCode
 import maya.domain.reconcile.SpatialReconciliationRepository
 import maya.domain.reconcile.SpatialSnapshot
 import maya.domain.reconcile.WaypointDeduplicator
+import maya.domain.time.QuotaClock
 
 /**
  * Input bundle for [ReconcileLocationUseCase.execute] keeping parameter count compact and explicit.
@@ -65,15 +68,16 @@ data class MotionSample(
  */
 data class ReconcileRuntimeOptions(
     val what3WordsResolver: What3WordsResolver = NoOpWhat3WordsResolver,
-    val clockEpochMs: () -> Long = { System.currentTimeMillis() },
+    val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() },
+    val clockEpochMs: (() -> Long)? = null,
     val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger
 )
 
 /**
  * Orchestrates hosted `maya-spatial-edge` reconciliation (both no-photo and CameraX with-photo)
- * for Maya Guide Me, applies dead-reckoning delta compensation over round-trip latency, enriches
- * post-dead-reckoning coordinates with optional BYOK `what3words`, and guarantees safe
- * `RAW_GPS_FALLBACK` using the latest local GPS fix on offline, timeout, non-2xx, or server fallback.
+ * for Maya Guide Me, applies dead-reckoning delta compensation over round-trip latency, uses
+ * server-resolved `what3words` on `HTTP 200`, and invokes local BYOK [What3WordsResolver] only as
+ * the on-phone GPS fallback when `maya-spatial-edge` fails (e.g. `GEMINI_SPATIAL` `HTTP 429`).
  */
 class ReconcileLocationUseCase(
     private val repository: SpatialReconciliationRepository,
@@ -84,20 +88,14 @@ class ReconcileLocationUseCase(
 ) {
 
     private val what3WordsResolver: What3WordsResolver = options.what3WordsResolver
-    private val clockEpochMs: () -> Long = options.clockEpochMs
+    private val clockEpochMs: () -> Long = options.clockEpochMs ?: options.quotaClock::nowEpochMs
     val diagnosticsLogger: GuidanceDiagnosticsLogger = options.diagnosticsLogger
 
     /**
      * Executes spatial reconciliation behind the mandatory consent gate.
      * Returns [GuidanceResult.Failure] only when consent is missing or local GPS hardware itself
-     * cannot produce any valid coordinate; upstream/network failures always degrade cleanly to
-     * [LocationSource.RAW_GPS_FALLBACK].
-     *
-     * Verified by:
-     * - ReconcileLocationUseCaseTest.`no-photo snapshot reconciles hosted fix and comparable waypoints`
-     * - ReconcileLocationUseCaseTest.`applies dead-reckoning delta compensation from capture_epoch_ms`
-     * - ReconcileLocationUseCaseTest.`network or HTTP failure degrades cleanly to RAW_GPS_FALLBACK`
-     * - ReconcileLocationUseCaseTest.`server fallback_to_raw_gps uses latest local GPS fix`
+     * cannot produce any valid coordinate; upstream/network/quota failures always degrade cleanly
+     * to [LocationSource.RAW_GPS_FALLBACK] carrying any structured `quotaFailure`.
      */
     suspend fun execute(input: ReconcileInput): GuidanceResult<ReconciledFix> = when {
         !input.consentGranted -> {
@@ -152,9 +150,8 @@ class ReconcileLocationUseCase(
             return GuidanceResult.Success(buildRawGpsFallback(initialFix, input.navigationTarget))
         }
 
-        val captureTs = clockEpochMs()
         val snapshot = SpatialSnapshot(
-            captureEpochMs = captureTs,
+            captureEpochMs = clockEpochMs(),
             image768HighpassBase64 = input.imageBase64?.trim()?.takeIf { it.isNotEmpty() },
             gpsRaw = initialFix,
             azimuthDeg = TelemetryValidators.normalizeAzimuth(input.orientation.azimuthDegrees) ?: 0f,
@@ -165,25 +162,40 @@ class ReconcileLocationUseCase(
             navigationTarget = input.navigationTarget
         )
 
-        val repoOutcome = repository.reconcile(snapshot)
-        return repoOutcome.fold(
+        return repository.reconcile(snapshot).fold(
             onSuccess = { remoteFix ->
                 GuidanceResult.Success(resolveFinalFix(remoteFix, snapshot, input))
             },
-            onFailure = { error ->
-                diagnosticsLogger.logStage(
-                    "reconcile_remote_failed",
-                    "fallback=RAW_GPS_FALLBACK reason=${error::class.simpleName}"
-                )
-                val latestFix = latestValidatedLocalFixOr(initialFix)
-                val fallbackFix = buildRawGpsFallback(latestFix, input.navigationTarget)
-                val resolvedWords = resolveWhat3WordsIfAllowed(
-                    latitude = fallbackFix.latitude,
-                    longitude = fallbackFix.longitude,
-                    input = input
-                )
-                GuidanceResult.Success(fallbackFix.copy(what3words = resolvedWords))
-            }
+            onFailure = { error -> handleRemoteFailure(error, initialFix, input) }
+        )
+    }
+
+    private suspend fun handleRemoteFailure(
+        error: Throwable,
+        initialFix: GpsFix,
+        input: ReconcileInput
+    ): GuidanceResult<ReconciledFix> {
+        val quotaFailure = (error as? SpatialQuotaErrorCarrier)?.quotaFailure
+        if (quotaFailure?.errorCode == SpatialQuotaErrorCode.CONSENT_REQUIRED) {
+            diagnosticsLogger.logFailure("reconcile_remote_consent", GuidanceError.ConsentRequired)
+            return GuidanceResult.Failure(GuidanceError.ConsentRequired)
+        }
+        diagnosticsLogger.logStage(
+            "reconcile_remote_failed",
+            "fallback=RAW_GPS_FALLBACK reason=${error::class.simpleName}"
+        )
+        val latestFix = latestValidatedLocalFixOr(initialFix)
+        val fallbackFix = buildRawGpsFallback(latestFix, input.navigationTarget)
+        val resolvedWords = resolveWhat3WordsIfAllowed(
+            latitude = fallbackFix.latitude,
+            longitude = fallbackFix.longitude,
+            input = input
+        )
+        return GuidanceResult.Success(
+            fallbackFix.copy(
+                what3words = resolvedWords,
+                quotaFailure = quotaFailure
+            )
         )
     }
 
@@ -206,14 +218,16 @@ class ReconcileLocationUseCase(
         val dedupedWaypoints = WaypointDeduplicator.deduplicate(postDrFix.comparableWaypoints)
         val hasImage = !snapshot.image768HighpassBase64.isNullOrBlank()
         val frameSubmitted = hasImage && postDrFix.locationSource == LocationSource.HOSTED_RECONCILED
-        val resolvedWords = resolveWhat3WordsIfAllowed(
-            latitude = postDrFix.latitude,
-            longitude = postDrFix.longitude,
-            input = input
-        )
+        val resolvedWords = when {
+            !remoteFix.what3words.isNullOrBlank() -> remoteFix.what3words
+            remoteFix.quotaStatus != null -> null
+            else -> resolveWhat3WordsIfAllowed(postDrFix.latitude, postDrFix.longitude, input)
+        }
         return postDrFix.copy(
             comparableWaypoints = dedupedWaypoints,
+            streetAddress = remoteFix.streetAddress,
             what3words = resolvedWords,
+            quotaStatus = remoteFix.quotaStatus,
             visualFrameSubmitted = frameSubmitted
         )
     }
