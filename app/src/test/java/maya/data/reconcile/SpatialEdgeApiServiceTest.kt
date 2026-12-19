@@ -177,6 +177,59 @@ class SpatialEdgeApiServiceTest {
         assertEquals(24, failure.resupplyWindowHours)
     }
 
+    /**
+     * Requirement: rc3-thumbnail-and-warmup-polish / Scenario 3
+     * (consent-gated-online-cloud-run-health-prewarm).
+     */
+    @Test
+    fun `Scenario 3 warmUp sends quiet GET health with zero telemetry headers and swallows errors`() =
+        runBlocking {
+            var recordedRequest: Request? = null
+            val okService = SpatialEdgeApiService(
+                mockClient(200, """{"status":"ok"}""") { recordedRequest = it }
+            )
+
+            val okResult = okService.warmUp(
+                "https://maya-spatial-edge-928564132613.europe-west2.run.app/"
+            )
+
+            assertTrue(okResult)
+            val req = requireNotNull(recordedRequest)
+            assertEquals("GET", req.method)
+            assertEquals(
+                "https://maya-spatial-edge-928564132613.europe-west2.run.app/health",
+                req.url.toString()
+            )
+            assertNull(req.body)
+            assertNull(req.header("Authorization"))
+            assertNull(req.header("X-Consent-Granted"))
+            assertNull(req.header("X-Correlation-ID"))
+            assertNull(req.header("X-Maya-Install-Id"))
+            assertNull(req.header("X-Gemini-Api-Key"))
+            assertNull(req.header("X-What3Words-Api-Key"))
+            assertEquals(SpatialEdgeApiService.MAYA_USER_AGENT, req.header("User-Agent"))
+
+            val unavailableService = SpatialEdgeApiService(mockClient(503, """{"detail":"cold"}"""))
+            assertFalse(
+                unavailableService.warmUp("https://maya-spatial-edge-928564132613.europe-west2.run.app")
+            )
+
+            val throwingClient = OkHttpClient.Builder()
+                .addInterceptor { throw java.io.IOException("Simulated DNS/TLS failure") }
+                .build()
+            assertFalse(
+                SpatialEdgeApiService(throwingClient)
+                    .warmUp("https://maya-spatial-edge-928564132613.europe-west2.run.app")
+            )
+
+            var cleartextCalled = false
+            val cleartextService = SpatialEdgeApiService(
+                mockClient(200, """{"status":"ok"}""") { cleartextCalled = true }
+            )
+            assertFalse(cleartextService.warmUp("http://insecure.example.com"))
+            assertFalse(cleartextCalled)
+        }
+
     private fun mockClient(
         statusCode: Int,
         responseJson: String,

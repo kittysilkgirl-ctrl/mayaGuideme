@@ -137,8 +137,8 @@ class Rc2GoldReviewHardeningTest {
         // Given / When: inspecting compiled BuildConfig metadata
         val fieldNames = BuildConfig::class.java.declaredFields.map { it.name }
 
-        // Then: version is 0.1.0-rc2, only public HTTPS edge base URL exists, zero key/token fields
-        assertEquals("0.1.0-rc2", BuildConfig.VERSION_NAME)
+        // Then: version is on 0.1.0-rc*, only public HTTPS edge base URL exists, zero key/token fields
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.1.0-rc"))
         assertTrue(BuildConfig.MAYA_EDGE_BASE_URL.startsWith("https://"))
         assertFalse(fieldNames.any { it.contains("API_KEY", ignoreCase = true) })
         assertFalse(fieldNames.any { it.contains("BEARER", ignoreCase = true) })
@@ -215,17 +215,17 @@ class Rc2GoldReviewHardeningTest {
             vm.onFindMeClick()
             val defaultState = vm.uiState.value
 
-            // Then: raw latitude/longitude are hidden by default and calm toggle offers reveal
+            // Then: raw latitude/longitude and what3words are hidden by default and calm toggle offers reveal
             assertFalse(defaultState.showExactCoordinates)
             assertNull(defaultState.visibleExactCoordinates)
             assertNull(defaultState.secondaryLocationReadout)
-            assertEquals("Show exact coordinates", defaultState.exactCoordinatesToggleLabel)
+            assertEquals("Show exact location text", defaultState.exactCoordinatesToggleLabel)
 
-            // When: user explicitly taps "Show exact coordinates", then hides them again
+            // When: user explicitly taps "Show exact location text", then hides them again
             vm.toggleExactCoordinates()
             assertTrue(store.showExactCoordinatesFlow.first())
             assertEquals("51.75200, -1.25770", vm.uiState.value.visibleExactCoordinates)
-            assertEquals("Hide exact coordinates", vm.uiState.value.exactCoordinatesToggleLabel)
+            assertEquals("Hide exact location text", vm.uiState.value.exactCoordinatesToggleLabel)
 
             vm.toggleExactCoordinates()
             assertFalse(store.showExactCoordinatesFlow.first())

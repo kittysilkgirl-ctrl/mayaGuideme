@@ -14,6 +14,16 @@ enum class LocationSource {
 }
 
 /**
+ * Server-attested spatial reconciliation provenance distinguishing visual+OSM matching from
+ * no-photo GPS+OSM matching and raw GPS fallback.
+ */
+enum class ReconciliationMode {
+    VISUAL_AND_OSM,
+    GPS_AND_OSM_ONLY,
+    RAW_GPS_FALLBACK
+}
+
+/**
  * Specific failure reason reported for partial what3words degradation on `HTTP 200`.
  */
 enum class What3WordsErrorReason {
@@ -131,5 +141,12 @@ data class ReconciledFix(
     val groundingSentence: String? = null,
     val quotaStatus: SpatialQuotaStatus? = null,
     val quotaFailure: SpatialQuotaFailure? = null,
-    val visualFrameSubmitted: Boolean = false
+    val visualFrameSubmitted: Boolean = false,
+    val visualFrameUsed: Boolean = locationSource == LocationSource.HOSTED_RECONCILED &&
+        visualFrameSubmitted,
+    val reconciliationMode: ReconciliationMode = when {
+        locationSource == LocationSource.RAW_GPS_FALLBACK -> ReconciliationMode.RAW_GPS_FALLBACK
+        visualFrameUsed -> ReconciliationMode.VISUAL_AND_OSM
+        else -> ReconciliationMode.GPS_AND_OSM_ONLY
+    }
 )

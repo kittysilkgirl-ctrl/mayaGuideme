@@ -98,7 +98,9 @@ class GuidanceViewModelQuotaLatchTest {
             // Then
             assertNull(state.activeQuotaWarningDialog)
             assertEquals("Broad Street, Oxford", state.visibleStreetAddress)
-            assertEquals("///filled.count.soap", state.secondaryLocationReadout)
+            assertNull(state.secondaryLocationReadout)
+            vm.toggleExactCoordinates()
+            assertEquals("///filled.count.soap", vm.uiState.value.secondaryLocationReadout)
             assertEquals(
                 QuotaLatchStatus.AVAILABLE,
                 store.getQuotaWarningLatch(QuotaChannel.GEMINI_SPATIAL).status
@@ -206,14 +208,16 @@ class GuidanceViewModelQuotaLatchTest {
             vm.onTakePicture()
             val state1 = vm.uiState.value
 
-            // Then: lock & thumbnail cleared; anchored to local GPS; GPS/IMU/W3W green, VIS/OSM amber
+            // Then: lock cleared, thumbnail persisted on Local GPS fallback (RC3 Scenario 2); GPS/IMU/W3W green
             assertFalse(state1.isResolving)
             assertFalse(state1.isReconciling)
             assertTrue(state1.isFindMeEnabled)
-            assertNull(state1.capturedThumbnail)
+            assertNotNull(state1.capturedThumbnail)
             assertEquals(ResolutionSource.GPS_ANCHORED, state1.resolvedLocation?.resolutionSource)
             assertEquals(LOCAL_GPS_LAT, state1.resolvedLocation?.latitude ?: 0.0, 1e-6)
-            assertEquals("///local.byok.words", state1.secondaryLocationReadout)
+            assertNull(state1.secondaryLocationReadout)
+            vm.toggleExactCoordinates()
+            assertEquals("///local.byok.words", vm.uiState.value.secondaryLocationReadout)
 
             val tiles = state1.methodologyTilesAt(clock.nowEpochMs())
                 .associate { it.id to it.health }
@@ -583,7 +587,8 @@ class GuidanceViewModelQuotaLatchTest {
         locationSource = LocationSource.HOSTED_RECONCILED,
         streetAddress = "Broad Street, Oxford",
         what3words = what3words,
-        quotaStatus = quotaStatus
+        quotaStatus = quotaStatus,
+        visualFrameUsed = true
     )
 
     private class FakeCameraGateway : CameraCaptureGateway {

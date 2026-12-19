@@ -5,6 +5,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import maya.domain.reconcile.SpatialQuotaErrorCarrier
 import maya.domain.reconcile.SpatialQuotaFailure
@@ -62,6 +63,12 @@ class SpatialEdgeHttpException(
 class SpatialEdgeApiService(
     private val callFactory: Call.Factory = defaultClient()
 ) {
+    private val warmUpCallFactory: Call.Factory =
+        (callFactory as? OkHttpClient)?.newBuilder()
+            ?.connectTimeout(WARMUP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            ?.readTimeout(WARMUP_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            ?.build()
+            ?: callFactory
 
     /**
      * Dispatches [requestDto] to `<baseUrl>/v1/spatial/reconcile` over HTTPS, cancelling the
@@ -72,8 +79,32 @@ class SpatialEdgeApiService(
         requestDto: SpatialReconcileRequestDto
     ): SpatialReconcileResponseDto {
         val httpRequest = buildHttpRequest(endpoint, requestDto)
-        val rawJson = executeCancellable(httpRequest)
+        val rawJson = executeCancellable(httpRequest, callFactory)
         return parseSpatialReconcileResponseDto(rawJson)
+    }
+
+    /**
+     * Issues a single quiet `GET <baseUrl>/health` (`connectTimeout = 5s`, `readTimeout = 8s`)
+     * carrying zero telemetry, install IDs, API keys, or image data to pre-warm Cloud Run and pool
+     * the TLS socket. Swallows all network/HTTP errors silently without throwing.
+     */
+    suspend fun warmUp(baseUrl: String): Boolean {
+        val base = normalizeHttpsBaseUrl(baseUrl)
+        if (base.isEmpty()) return false
+        val httpRequest = Request.Builder()
+            .url("$base$HEALTH_PATH")
+            .header("Accept", "application/json")
+            .header("User-Agent", MAYA_USER_AGENT)
+            .get()
+            .build()
+        return try {
+            executeCancellable(httpRequest, warmUpCallFactory)
+            true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: IOException) {
+            false
+        }
     }
 
     private fun buildHttpRequest(
@@ -123,9 +154,12 @@ class SpatialEdgeApiService(
             .trimEnd('/')
     }
 
-    private suspend fun executeCancellable(request: Request): String =
+    private suspend fun executeCancellable(
+        request: Request,
+        activeCallFactory: Call.Factory
+    ): String =
         suspendCancellableCoroutine { continuation ->
-            val call = callFactory.newCall(request)
+            val call = activeCallFactory.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
 
             call.enqueue(
@@ -173,11 +207,14 @@ class SpatialEdgeApiService(
         const val HEADER_WHAT3WORDS_API_KEY = "X-What3Words-Api-Key"
 
         private const val RECONCILE_PATH = "/v1/spatial/reconcile"
+        private const val HEALTH_PATH = "/health"
         private const val HTTPS_PREFIX = "https://"
         private const val HTTP_PREFIX = "http://"
         private const val CONNECT_TIMEOUT_SECONDS = 8L
         private const val READ_TIMEOUT_SECONDS = 25L
         private const val WRITE_TIMEOUT_SECONDS = 10L
+        private const val WARMUP_CONNECT_TIMEOUT_SECONDS = 5L
+        private const val WARMUP_READ_TIMEOUT_SECONDS = 8L
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 

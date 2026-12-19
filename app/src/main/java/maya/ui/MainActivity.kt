@@ -61,11 +61,12 @@ import maya.ui.guidance.GuidanceScreenCallbacks
 import maya.ui.guidance.GuidanceViewModel
 import maya.ui.guidance.dismissAboutSheet
 import maya.ui.guidance.dismissQuotaDialog
+import maya.ui.guidance.onForegroundSessionStarted
+import maya.ui.guidance.onForegroundSessionStopped
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
 import maya.ui.guidance.toggleExactCoordinates
 import maya.ui.onboarding.ByokApiKeysDialog
-import maya.ui.onboarding.ByokFormValues
 import maya.ui.onboarding.OnboardingStep
 import maya.ui.onboarding.OnboardingViewModel
 import maya.ui.onboarding.TelemetryConsentDialog
@@ -142,7 +143,8 @@ class MainActivity : ComponentActivity() {
                     what3wordsApiKey = preferencesStore.what3wordsApiKeyFlow.first()
                 )
             },
-            ioDispatcher = Dispatchers.IO
+            ioDispatcher = Dispatchers.IO,
+            warmUpBaseUrlProvider = { BuildConfig.MAYA_EDGE_BASE_URL }
         )
         val what3WordsResolver = HttpWhat3WordsResolver(diagnosticsLogger = diagnosticsLogger)
         val resolveUseCase = ResolveGuidanceLocationUseCase(
@@ -171,6 +173,22 @@ class MainActivity : ComponentActivity() {
             compassSensorProvider = AndroidCompassSensorProvider(applicationContext),
             networkConnectivityProvider = networkProvider
         )
+    }
+
+    private var wasBackgrounded: Boolean = false
+
+    override fun onStart() {
+        super.onStart()
+        if (wasBackgrounded) {
+            wasBackgrounded = false
+            guidanceViewModel.onForegroundSessionStarted()
+        }
+    }
+
+    override fun onStop() {
+        wasBackgrounded = true
+        guidanceViewModel.onForegroundSessionStopped()
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -263,14 +281,12 @@ private fun SettingsByokModalHost(
 ) {
     if (!onboardingState.showByokSetup || onboardingState.step != OnboardingStep.Ready) return
     ByokApiKeysDialog(
-        initialValues = ByokFormValues(
-            geminiApiKey = onboardingState.geminiApiKey,
-            what3wordsApiKey = onboardingState.what3wordsApiKey
-        ),
-        onSave = { values ->
-            onboardingViewModel.saveByokKeys(
-                geminiApiKey = values.geminiApiKey,
-                what3wordsApiKey = values.what3wordsApiKey
+        hasSavedGeminiKey = onboardingState.hasSavedGeminiKey,
+        hasSavedWhat3wordsKey = onboardingState.hasSavedWhat3wordsKey,
+        onApplyEdits = { geminiIntent, w3wIntent ->
+            onboardingViewModel.applyByokEdits(
+                geminiIntent = geminiIntent,
+                what3wordsIntent = w3wIntent
             )
             guidanceViewModel.onByokSettingsClosed()
         },

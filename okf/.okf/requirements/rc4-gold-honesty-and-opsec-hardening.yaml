@@ -1,0 +1,126 @@
+okf_version: "0.1"
+type: "requirement"
+id: "rc4-gold-honesty-and-opsec-hardening"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-17T00:50:00Z"
+
+feature:
+  name: "RC4 Gold Honesty & OPSEC Hardening — Unified Location-Text Privacy, Accuracy-Gated what3words, Geodesic Map Uncertainty, Masked FLAG_SECURE BYOK & Server-Attested Visual Provenance"
+  description: >
+    Close all final Gold-review honesty, precision, and OPSEC gaps on branch
+    release/0.1.0 (0.1.0-rc4): (1) hide both raw latitude/longitude and
+    what3words 3-word location text together by default behind an honest
+    'Show exact location text' / 'Hide exact location text' toggle that
+    auto-rehides on fresh captures, camera open, or foreground exit; (2) gate
+    what3words display by horizontal accuracy (<=10m normal, >10..25m approx.
+    area centre, >25m withheld) with drift hysteresis max(8m, accuracy * 0.5);
+    (3) render a true geodesic uncertainty circle on OSMDroid underneath the
+    #E91E63 'X' marker; (4) remove plaintext BYOK key reveal, enforce masked
+    KeepExisting vs ClearSaved semantics, and apply FLAG_SECURE while the BYOK
+    dialog is open; (5) add server-attested visual_frame_used and
+    reconciliation_mode on POST /v1/spatial/reconcile so VIS turns green only
+    on verified visual matches and invalid personal Gemini keys (including
+    Vertex AQ. keys) surface USER_BYOK_INVALID cleanly; and (6) publish a
+    code-traced privacy and BYOK routing evidence document.
+
+context:
+  application_state: "consented-and-running"
+  role: "application user & Gold security reviewer"
+  target_release: "0.1.0-rc4"
+  supersedes_partial_behavior_in:
+    - "camerax-and-location-update"
+    - "pre-launch-free-keys-byok-and-release-branch"
+    - "rc2-gold-review-hardening"
+
+conflict_resolutions:
+  - id: "rc2-scenario-6-what3words-opsec-leak"
+    prior_behavior: "rc2-gold-review-hardening Scenario 6 hid raw lat/lon by default while still exposing ///word.word.word in secondaryLocationReadout and persisting showExactCoordinates across sessions under the label 'Show exact coordinates'."
+    resolved_behavior: "Because a what3words address encodes an exact 3m x 3m coordinate square, default showExactCoordinates = false now hides BOTH raw lat/lon and what3words text together, renames the toggle honestly to 'Show exact location text' / 'Hide exact location text', and auto-rehides back to false on onFindMeClick, openCameraFrame, and foreground session exit."
+  - id: "unconditional-what3words-under-wide-indoor-gps"
+    prior_behavior: "camerax-and-location-update rendered ///word.word.word verbatim regardless of horizontal GPS accuracy radius."
+    resolved_behavior: "What3WordsPrecisionPolicy gates what3words by accuracy radius (<=10m exact, >10..25m 'Approx. area centre (±N m): ///word.word.word', >25m withheld with calm explanation) and suppresses ordinary GPS drift churn smaller than max(8m, accuracyMeters * 0.5f)."
+  - id: "client-heuristic-vis-tile-and-byok-show-toggle"
+    prior_behavior: "ReconcileLocationUseCase inferred visual usage from client uploaded bytes and ByokApiKeysDialog offered a plaintext 'Show' toggle."
+    resolved_behavior: "VIS turns green strictly when maya-spatial-edge attests visual_frame_used == true with reconciliation_mode == VISUAL_AND_OSM, and ByokApiKeysDialog removes 'Show', uses FLAG_SECURE, and separates masked KeepExisting from explicit per-key Clear."
+
+scenarios:
+  - number: 1
+    id: "unified-location-text-privacy-toggle-and-auto-rehide"
+    name: "Default hidden state hides both raw coordinates and what3words text and auto-rehides on new actions"
+    status: "implemented"
+    given:
+      - "Maya guide me holds a live GPS fix or reconciled spatial result containing both coordinates and a what3words address"
+      - "showExactCoordinates is in its default false state"
+    when:
+      - "GuidanceScreen renders LocationReadoutCard, or the user reveals location text and then starts Find Me, opens Camera, or leaves the foreground session"
+    then:
+      - "Neither visibleExactCoordinates nor secondaryLocationReadout (what3words) is exposed when showExactCoordinates == false"
+      - "The toggle action uses the honest copy 'Show exact location text' when hidden and 'Hide exact location text' when revealed"
+      - "Starting a fresh Find Me anchor, opening the live camera frame, or leaving the foreground session automatically resets showExactCoordinates back to false"
+
+  - number: 2
+    id: "accuracy-gated-what3words-precision-and-drift-hysteresis"
+    name: "what3words display obeys 10m and 25m accuracy thresholds and drift hysteresis"
+    status: "implemented"
+    given:
+      - "Exact location text is revealed (showExactCoordinates == true) for a fix with horizontal accuracy radius accuracyMeters"
+    when:
+      - "What3WordsPrecisionPolicy and What3WordsHysteresisPolicy evaluate the candidate 3-word address"
+    then:
+      - "When accuracyMeters <= 10.0f, ///word.word.word is displayed normally alongside the accuracy radius"
+      - "When accuracyMeters > 10.0f and accuracyMeters <= 25.0f, the readout displays 'Approx. area centre (±{acc} m): ///word.word.word'"
+      - "When accuracyMeters > 25.0f, the 3-word address is withheld completely and '3-word address withheld — GPS accuracy too wide (±{acc} m)' is shown while W3W health stays standby/amber"
+      - "Passive GPS drift smaller than max(8.0f, accuracyMeters * 0.5f) preserves the previously accepted what3words square unless the user triggers an explicit Find Me or Take Picture action"
+
+  - number: 3
+    id: "geodesic-uncertainty-circle-under-map-cross-marker"
+    name: "OSMDroid map renders a true geodesic uncertainty circle centred beneath the #E91E63 X marker"
+    status: "implemented"
+    given:
+      - "A resolved or reconciled location with positive horizontal accuracy radius in metres"
+    when:
+      - "OsmDroidMapHost updates map overlays across zoom levels at mid-latitudes (such as Oxford 51.75°N)"
+    then:
+      - "A geodesic circle generated via Polygon.pointsAsCircle(GeoPoint(lat, lon), accuracyMeters) renders underneath MayaCrossMarkerOverlay without latitude-uncorrected metersToEquatorPixels distortion"
+      - "Generated perimeter points match requested radii (10m, 30m, 100m) at 51.75°N within ±1.0m geodesic tolerance"
+
+  - number: 4
+    id: "masked-flag-secure-byok-key-handling"
+    name: "Personal API Keys modal blocks plaintext reveal and screenshots while separating KeepExisting from Clear"
+    status: "implemented"
+    given:
+      - "The user opens Personal API Keys (Optional) from Settings or an HTTP 429 quota dialog"
+    when:
+      - "The user views, saves, leaves blank, or explicitly clears a personal Gemini or what3words key"
+    then:
+      - "No 'Show' or plaintext reveal toggle exists; inputs remain masked with PasswordVisualTransformation, KeyboardType.Password, and autoCorrectEnabled = false"
+      - "WindowManager.LayoutParams.FLAG_SECURE is applied to the dialog window while open"
+      - "Stored keys display a non-secret 'Saved (masked)' status indicator without pre-filling plaintext secrets into the input field"
+      - "Saving with an empty input while a key is saved leaves the stored key unchanged, whereas tapping the explicit per-key 'Clear' action and saving removes only that key"
+
+  - number: 5
+    id: "server-attested-visual-frame-provenance-and-byok-invalid-surfacing"
+    name: "maya-spatial-edge attests visual_frame_used and reconciliation_mode and surfaces invalid personal Gemini keys"
+    status: "implemented"
+    given:
+      - "The client calls POST /v1/spatial/reconcile with a photo, without a photo, indoors without street landmarks, or with an invalid personal Gemini key (including a Vertex AQ. key)"
+    when:
+      - "maya-spatial-edge and ReconcileLocationUseCase evaluate the response"
+    then:
+      - "SpatialReconcileResponse includes visual_frame_used = true and reconciliation_mode = 'VISUAL_AND_OSM' strictly when a non-empty 768px image produced a verified non-fallback match"
+      - "No-photo verified matches return visual_frame_used = false and reconciliation_mode = 'GPS_AND_OSM_ONLY'"
+      - "All fallback responses (including indoor non-landmark captures) return fallback_to_raw_gps = true, visual_frame_used = false, and reconciliation_mode = 'RAW_GPS_FALLBACK' with zero fabricated street/landmark claims"
+      - "The client VIS methodology tile turns green strictly when server-attested visual_frame_used == true"
+      - "An invalid personal Gemini key (including a Vertex AQ. token) raises HTTP 401 USER_BYOK_INVALID rather than degrading silently"
+
+  - number: 6
+    id: "code-traced-gold-privacy-and-byok-evidence-doc"
+    name: "Every user-facing privacy, storage, and BYOK routing claim traces directly to code and tests"
+    status: "implemented"
+    given:
+      - "TelemetryConsentDialog, MayaAboutBottomSheet, and ByokApiKeysDialog make specific privacy, storage, and key-handling disclosures"
+    when:
+      - "A reviewer inspects .okf/concepts/gold-privacy-and-evidence-matrix.md"
+    then:
+      - "Every claim is mapped via bullet lists (zero tables or grids) to exact source files, structured log allowlists, backup exclusions, and automated pytest/JUnit tests"

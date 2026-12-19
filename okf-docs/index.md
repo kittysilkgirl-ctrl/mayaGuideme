@@ -3,7 +3,7 @@ okf_version: "0.1"
 project: "mayaGuideme"
 display_name: "Maya Guide Me"
 status: "active-prototype"
-updated_at: "2026-12-16T01:48:00Z"
+updated_at: "2026-12-17T00:50:00Z"
 source_remote: "gdrive:thinkpad-dev/mayaGuideme/src"
 ---
 
@@ -44,7 +44,12 @@ This `index.md` is the progressive-disclosure entry point for AI collaborators a
 | `.okf/requirements/send-a-friend-panic-alert.yaml` | Consent-gated emergency dispatch: silent non-cancelable multipart SMS via API 31+ `SmsManager` first, fresh GPS + rear/front photos, cold-start-retained `FileProvider` attachments, and sequential email + WhatsApp/share-sheet handoffs | Emergency panic button, dual-camera capture, `SmsManager`, or `FileProvider` handoffs |
 | `.okf/requirements/pre-launch-free-keys-byok-and-release-branch.yaml` | Zero-secret APK release gate, managed `maya-spatial-edge` free-tier pool, encrypted BYOK overrides, and 24-hour edge-triggered quota latches on `release/0.1.0` | Pre-launch release branch, quota warning latches, or `POST /v1/spatial/reconcile` headers |
 | `.okf/requirements/rc2-gold-review-hardening.yaml` | `0.1.0-rc2` Gold-review hardening: calm sequential `OnboardingStep` (`ConsentRequired -> PermissionRequest -> Ready`), BYOK in Settings/429 only, accurate privacy/managed-edge/`Take your time` copy, default-hidden exact coordinates, and full reconciled grounding result surface vs honest `Local GPS fallback` | First-run onboarding order, privacy/copy disclosures, coordinate visibility, or reconciled result display |
+| `.okf/requirements/rc3-thumbnail-and-warmup-polish.yaml` | `0.1.0-rc3` UX & latency polish: dedicated top-right `?`/`⚙` header row with non-overlapping persistent `100.dp` grayscale thumbnail, silent consent/online-gated `GET /health` Cloud Run pre-warm (`--min-instances 0`), and non-secret Secret Manager readiness check | Top overlay layout, capture thumbnail lifecycle, Cloud Run cold-start pre-warm, or Secret Manager readiness verification |
 | `.okf/project-notes.md` | Plain-Markdown summary notes for first-run BYOK keys and mandatory telemetry consent | Quick onboarding/consent reference |
+
+### RC4 Gold Honesty & OPSEC Additions (`0.1.0-rc4`)
+- `.okf/requirements/rc4-gold-honesty-and-opsec-hardening.yaml` — Unified `lat/lon` + `what3words` hidden-by-default location-text toggle (`Show exact location text` / `Hide exact location text`) with auto-rehide, accuracy-gated `what3words` thresholds (`<=10m`, `>10..25m`, `>25m`) + drift hysteresis, geodesic OSMDroid uncertainty circle, masked `FLAG_SECURE` BYOK dialog without plaintext reveal, and server-attested `visual_frame_used` + `reconciliation_mode`.
+- `.okf/concepts/gold-privacy-and-evidence-matrix.md` — Bullet-list code-traced evidence mapping every user-facing privacy, storage, log-allowlist, backup-exclusion, and BYOK TLS routing claim to exact files and tests.
 
 ## Current Milestone Snapshot (2026-11-24)
 - **Implemented:** CameraX `ImageCapture` service (`CameraCaptureService`), upright bitmap rotation with safe `ImageProxy` closing, `MainActivity` Compose UI with runtime `CAMERA` permission handling, `"Location"` trigger button, and prototype top-end floating landmark preview `Card` (`140.dp x 180.dp`, to be replaced by `100.dp x 100.dp` grayscale thumbnail).

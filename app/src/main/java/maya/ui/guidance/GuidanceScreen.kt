@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mayaguideme.service.camera.CameraCaptureService
@@ -51,6 +52,27 @@ private const val TOP_WAYPOINT_SUMMARY_LIMIT = 3
 object GuidanceScreenCopy {
     const val CALM_GROUNDING_BOUNDARY =
         "Take your time · Orientation aid, not for emergency use"
+
+    internal fun formatMetricsLine(
+        accuracyMeters: Int?,
+        confidencePercent: Int?
+    ): String? = when {
+        accuracyMeters != null && confidencePercent != null ->
+            "Accuracy: ±$accuracyMeters m · Confidence: $confidencePercent%"
+        accuracyMeters != null -> "Accuracy: ±$accuracyMeters m"
+        confidencePercent != null -> "Confidence: $confidencePercent%"
+        else -> null
+    }
+}
+
+/**
+ * Semantic Compose UI test tags for [GuidanceTopOverlay] bounds and non-overlap verification.
+ */
+object GuidanceTopOverlayTags {
+    const val HEADER_ROW = "guidance_top_header_row"
+    const val METHODOLOGY_STRIP = "guidance_methodology_strip"
+    const val CAPTURED_THUMBNAIL = "captured_grayscale_thumbnail"
+    const val LOCATION_READOUT_CARD = "guidance_location_readout_card"
 }
 
 /**
@@ -170,12 +192,13 @@ private fun GuidanceModalOverlays(
 }
 
 /**
- * Top overlay hosting the `3mm` methodology strip, full spatial grounding readout card
- * (with default-hidden exact coordinates), inline reconciliation status spinner, offline indicator,
- * Help (`?`) + Settings actions, and the `100.dp x 100.dp` grayscale capture thumbnail.
+ * Top overlay hosting a dedicated top-right header row (`3mm` methodology strip + `?` Help + `⚙`
+ * Settings buttons), the persistent `100.dp x 100.dp` grayscale capture thumbnail cleanly right-aligned
+ * below that button row with zero overlap, and the full-width spatial grounding readout card below
+ * without `~112.dp` horizontal squeeze (`rc3-thumbnail-and-warmup-polish` Scenario 1).
  */
 @Composable
-private fun GuidanceTopOverlay(
+internal fun GuidanceTopOverlay(
     uiState: GuidanceUiState,
     onToggleExactCoordinates: () -> Unit,
     onOpenAboutSheet: () -> Unit,
@@ -195,61 +218,74 @@ private fun GuidanceTopOverlay(
     val isLoadingFix = uiState.isReconciling || uiState.isResolving
     val showReadoutCard = uiState.resolvedLocation != null
 
-    Row(
+    Column(
         modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            MethodologyStatusStrip(tiles = uiState.methodologyTiles)
-
-            if (showReadoutCard) {
-                LocationReadoutCard(
-                    uiState = uiState,
-                    waypointSummary = waypointSummary,
-                    onToggleExactCoordinates = onToggleExactCoordinates
-                )
-            }
-            uiState.reconciliationStatusText?.let { statusText ->
-                StatusBadgeCard(
-                    text = statusText,
-                    isError = false,
-                    showSpinner = isLoadingFix
-                )
-            }
-            if (uiState.isOffline) {
-                StatusBadgeCard(
-                    text = "Offline mode — Local GPS fallback & cached map tiles",
-                    isError = false
-                )
-            }
-        }
-
-        GuidanceTopRightActions(
+        GuidanceTopHeaderRow(
+            tiles = uiState.methodologyTiles,
             isFindMeEnabled = uiState.isFindMeEnabled,
-            capturedThumbnail = uiState.capturedThumbnail,
             onOpenAboutSheet = onOpenAboutSheet,
             onOpenByokSettings = onOpenByokSettings
         )
+
+        uiState.capturedThumbnail?.let { thumbnail ->
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.TopEnd
+            ) {
+                CapturedGrayscaleThumbnailCard(thumbnail = thumbnail)
+            }
+        }
+
+        if (showReadoutCard) {
+            LocationReadoutCard(
+                uiState = uiState,
+                waypointSummary = waypointSummary,
+                onToggleExactCoordinates = onToggleExactCoordinates,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(GuidanceTopOverlayTags.LOCATION_READOUT_CARD)
+            )
+        }
+        uiState.reconciliationStatusText?.let { statusText ->
+            StatusBadgeCard(
+                text = statusText,
+                isError = false,
+                showSpinner = isLoadingFix
+            )
+        }
+        if (uiState.isOffline) {
+            StatusBadgeCard(
+                text = "Offline mode — Local GPS fallback & cached map tiles",
+                isError = false
+            )
+        }
     }
 }
 
 @Composable
-private fun GuidanceTopRightActions(
+private fun GuidanceTopHeaderRow(
+    tiles: List<MethodologyTileState>,
     isFindMeEnabled: Boolean,
-    capturedThumbnail: GrayscaleThumbnail?,
     onOpenAboutSheet: () -> Unit,
     onOpenByokSettings: () -> Unit
 ) {
-    Column(
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(GuidanceTopOverlayTags.HEADER_ROW),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+                .testTag(GuidanceTopOverlayTags.METHODOLOGY_STRIP)
+        ) {
+            MethodologyStatusStrip(tiles = tiles)
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -274,9 +310,6 @@ private fun GuidanceTopRightActions(
                 )
             }
         }
-        capturedThumbnail?.let { thumbnail ->
-            CapturedGrayscaleThumbnailCard(thumbnail = thumbnail)
-        }
     }
 }
 
@@ -287,16 +320,19 @@ private fun GuidanceTopRightActions(
  *   and nearby waypoints.
  * - On Local GPS fallback (`Scenario 8`): local GPS accuracy radius (if available) with zero
  *   fabricated landmark, confidence, or grounding containers.
- * - Privacy default (`Scenario 6`): raw latitude/longitude stays hidden behind a deliberate
- *   `"Show exact coordinates"` / `"Hide exact coordinates"` tap-to-reveal action.
+ * - Privacy default (`rc4-gold-honesty-and-opsec-hardening` Scenario 1): BOTH raw latitude/longitude
+ *   and `what3words` text stay hidden behind a deliberate `"Show exact location text"` /
+ *   `"Hide exact location text"` tap-to-reveal action, and auto-rehide on fresh captures or session exit.
  */
 @Composable
 private fun LocationReadoutCard(
     uiState: GuidanceUiState,
     waypointSummary: String?,
-    onToggleExactCoordinates: () -> Unit
+    onToggleExactCoordinates: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Card(
+        modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
@@ -329,14 +365,10 @@ private fun LocationReadoutTextRows(
     val landmark = uiState.matchedLandmarkName
     val street = uiState.visibleStreetAddress
         ?.takeUnless { landmark != null && it.equals(landmark, ignoreCase = true) }
-    val acc = uiState.accuracyRadiusMeters
-    val conf = uiState.confidencePercent
-    val metricsLine = when {
-        acc != null && conf != null -> "Accuracy: ±$acc m · Confidence: $conf%"
-        acc != null -> "Accuracy: ±$acc m"
-        conf != null -> "Confidence: $conf%"
-        else -> null
-    }
+    val metricsLine = GuidanceScreenCopy.formatMetricsLine(
+        accuracyMeters = uiState.accuracyRadiusMeters,
+        confidencePercent = uiState.confidencePercent
+    )
     val secondary = uiState.secondaryLocationReadout
     val extraCoords = uiState.visibleExactCoordinates?.takeUnless { it == secondary }
 
@@ -385,7 +417,9 @@ private fun CapturedGrayscaleThumbnailCard(
     }
 
     Card(
-        modifier = Modifier.size(THUMBNAIL_SIZE),
+        modifier = Modifier
+            .size(THUMBNAIL_SIZE)
+            .testTag(GuidanceTopOverlayTags.CAPTURED_THUMBNAIL),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
     ) {
         Image(

@@ -1,0 +1,82 @@
+okf_version: "0.1"
+type: "requirement"
+id: "rc3-thumbnail-and-warmup-polish"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-16T23:08:00Z"
+
+feature:
+  name: "RC3 Thumbnail Layout/Persistence Polish & Zero-Cost Cloud Run Pre-Warm"
+  description: >
+    Polish two UX and latency findings from live 0.1.0-rc2 hardware testing on
+    release/0.1.0: (1) eliminate horizontal squeeze and top-right crowding in
+    GuidanceTopOverlay by placing the Help (?) and Settings (⚙) icons in a
+    dedicated top-right header row with the 100.dp x 100.dp grayscale capture
+    thumbnail rendered cleanly below that row (zero overlap against ?, ⚙,
+    MethodologyStatusStrip, or full-width LocationReadoutCard) and keep the
+    captured thumbnail visible after HOSTED_RECONCILED or Local GPS fallback
+    settles; (2) preserve £0.00 idle Cloud Run cost (--min-instances 0) while
+    cutting cold-start latency (~8.5s -> ~1-2s) via a silent, consent- and
+    connectivity-gated GET /health pre-warm once per foreground session plus a
+    non-secret Secret Manager readiness verifier for GEMINI_FREE_TIER_API_KEY
+    and WHAT3WORDS_FREE_TIER_API_KEY.
+
+context:
+  application_state: "consented-and-running"
+  role: "application user & release operator"
+  target_release: "0.1.0-rc3"
+  supersedes_partial_behavior_in:
+    - "camerax-and-location-update"
+    - "pre-launch-free-keys-byok-and-release-branch"
+
+scenarios:
+  - number: 1
+    id: "top-right-thumbnail-non-overlapping-header-layout"
+    name: "Top-right 100.dp grayscale thumbnail renders below dedicated ? and ⚙ header row with zero overlap or horizontal squeeze"
+    status: "implemented"
+    given:
+      - "The user is on GuidanceScreen with a captured 100.dp x 100.dp grayscale thumbnail and an active LocationReadoutCard"
+    when:
+      - "GuidanceTopOverlay lays out the methodology strip, top-right action buttons, thumbnail, and location readout card"
+    then:
+      - "The '?' (About Maya Guide Me) and '⚙' (Personal API Keys (Optional)) buttons sit in a dedicated top-right header row alongside MethodologyStatusStrip"
+      - "CapturedGrayscaleThumbnailCard (100.dp x 100.dp, testTag 'captured_grayscale_thumbnail') renders cleanly below the '?' and '⚙' button row with explicit spacing"
+      - "The bounding box of 'captured_grayscale_thumbnail' has zero geometric overlap with '?', '⚙', MethodologyStatusStrip, or LocationReadoutCard"
+      - "LocationReadoutCard renders at full overlay width without being squeezed horizontally by ~112.dp"
+
+  - number: 2
+    id: "thumbnail-persists-across-reconciliation-and-fallback"
+    name: "Captured grayscale thumbnail stays visible after HOSTED_RECONCILED and Local GPS fallback settle"
+    status: "implemented"
+    given:
+      - "The user captures a scene via Take Picture, producing a 100.dp x 100.dp grayscale thumbnail"
+    when:
+      - "Spatial reconciliation completes with either HOSTED_RECONCILED or RAW_GPS_FALLBACK (Local GPS fallback)"
+    then:
+      - "GuidanceUiState.capturedThumbnail remains non-null so the user's B&W structural edge preview stays visible alongside the grounding readout"
+      - "GuidanceUiState.capturedThumbnail clears only when starting a fresh photo-less 'Find Me' anchor (onFindMeClick), on camera bind/capture failure (onCameraBindFailed, withResolutionFailure), or when dismissing an error or legacy quota dialog (dismissErrorDialog, dismissQuotaDialog)"
+
+  - number: 3
+    id: "consent-gated-online-cloud-run-health-prewarm"
+    name: "Silent GET /health pre-warm wakes Cloud Run once per foreground session only when consented and online"
+    status: "implemented"
+    given:
+      - "maya-spatial-edge runs on Cloud Run with --min-instances 0 (£0.00 idle cost)"
+    when:
+      - "A foreground session starts with consentGranted == true and isOnline == true (or the user opens the live camera capture frame if not yet warmed in that session)"
+    then:
+      - "SpatialEdgeApiService.warmUp issues a single quiet GET {MAYA_EDGE_BASE_URL}/health with connectTimeout = 5s and readTimeout = 8s carrying zero telemetry, install IDs, API keys, or image bytes"
+      - "warmUp() never executes when consentGranted == false or isOnline == false"
+      - "All network or non-2xx HTTP errors during warmUp() are swallowed silently without setting errorDialogMessage or activeQuotaWarningDialog"
+
+  - number: 4
+    id: "backend-health-and-secret-manager-readiness-check"
+    name: "Backend GET /health returns immediately and Secret Manager readiness helper reports only PRESENT or MISSING"
+    status: "implemented"
+    given:
+      - "maya-spatial-edge is deployed or tested locally"
+    when:
+      - "GET /health is called by client pre-warm, or check_secrets.sh / GET /health/readiness inspects free-tier secret readiness"
+    then:
+      - "GET /health returns HTTP 200 {'status': 'ok'} immediately without blocking on external Gemini, Overpass, or what3words calls"
+      - "backend/maya-spatial-edge/check_secrets.sh and GET /health/readiness report GEMINI_FREE_TIER_API_KEY and WHAT3WORDS_FREE_TIER_API_KEY strictly as PRESENT or MISSING and never print or log secret values"

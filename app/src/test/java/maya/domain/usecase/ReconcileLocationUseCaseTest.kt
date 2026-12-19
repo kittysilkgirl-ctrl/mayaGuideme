@@ -286,8 +286,9 @@ class ReconcileLocationUseCaseTest {
         }
 
     @Test
-    fun `photo reconciliation sets visualFrameSubmitted and preserves HOSTED_RECONCILED on null w3w`() =
+    fun `photo reconciliation requires server visualFrameUsed attestation`() =
         runBlocking {
+            var serverVisualAttested = false
             val repository = SpatialReconciliationRepository {
                 Result.success(
                     ReconciledFix(
@@ -295,7 +296,8 @@ class ReconcileLocationUseCaseTest {
                         longitude = -0.120000,
                         accuracyMeters = 4f,
                         confidenceScore = 0.88f,
-                        locationSource = LocationSource.HOSTED_RECONCILED
+                        locationSource = LocationSource.HOSTED_RECONCILED,
+                        visualFrameUsed = serverVisualAttested
                     )
                 )
             }
@@ -303,6 +305,21 @@ class ReconcileLocationUseCaseTest {
                 repository = repository,
                 what3WordsResolver = { _, _, _ -> null }
             )
+
+            // Even when client uploads imageBase64, unattested response stays GPS_AND_OSM_ONLY
+            val unattestedFix = (nullW3wUseCase.execute(
+                ReconcileInput(
+                    consentGranted = true,
+                    imageBase64 = "dGVzdA==",
+                    what3wordsApiKey = "w3w-key"
+                )
+            ) as GuidanceResult.Success).value
+            assertEquals(LocationSource.HOSTED_RECONCILED, unattestedFix.locationSource)
+            assertEquals(false, unattestedFix.visualFrameUsed)
+            assertEquals(false, unattestedFix.visualFrameSubmitted)
+
+            // When server attests visualFrameUsed = true, client marks VISUAL_AND_OSM
+            serverVisualAttested = true
             val photoResult = nullW3wUseCase.execute(
                 ReconcileInput(
                     consentGranted = true,
@@ -313,6 +330,7 @@ class ReconcileLocationUseCaseTest {
             val photoFix = (photoResult as GuidanceResult.Success).value
             assertEquals(LocationSource.HOSTED_RECONCILED, photoFix.locationSource)
             assertNull(photoFix.what3words)
+            assertEquals(true, photoFix.visualFrameUsed)
             assertEquals(true, photoFix.visualFrameSubmitted)
         }
 

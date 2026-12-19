@@ -43,6 +43,7 @@ private fun configureOsmDroid(context: Context) {
 private fun createOsmMapHolder(context: Context): OsmMapHolder {
     configureOsmDroid(context)
     val density = context.resources.displayMetrics.density
+    val uncertaintyOverlay = MayaUncertaintyCircleOverlay(density)
     val waypointsOverlay = MayaWaypointsOverlay(density)
     val markerOverlay = MayaCrossMarkerOverlay(density)
     val mapView = MapView(context).apply {
@@ -51,11 +52,13 @@ private fun createOsmMapHolder(context: Context): OsmMapHolder {
         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
         controller.setZoom(NEUTRAL_INITIAL_ZOOM)
         controller.setCenter(GeoPoint(0.0, 0.0))
+        overlays.add(uncertaintyOverlay)
         overlays.add(waypointsOverlay)
         overlays.add(markerOverlay)
     }
     return OsmMapHolder(
         mapView = mapView,
+        uncertaintyOverlay = uncertaintyOverlay,
         waypointsOverlay = waypointsOverlay,
         markerOverlay = markerOverlay
     )
@@ -101,7 +104,11 @@ fun OsmDroidMapHost(
             mapView.setMultiTouchControls(true)
 
             val targetPoint = uiState.resolvedLocation?.let { GeoPoint(it.latitude, it.longitude) }
+            val accuracyMeters = uiState.reconciledFix?.accuracyMeters?.toDouble()
+                ?: uiState.resolvedLocation?.confidenceMeters
             val previousPoint = mapHolder.markerOverlay.location
+            mapHolder.uncertaintyOverlay.center = targetPoint
+            mapHolder.uncertaintyOverlay.accuracyMeters = accuracyMeters
             mapHolder.markerOverlay.location = targetPoint
             mapHolder.waypointsOverlay.primaryLocation = targetPoint
             mapHolder.waypointsOverlay.waypoints = uiState.comparableWaypoints
@@ -124,6 +131,7 @@ fun OsmDroidMapHost(
 
 private class OsmMapHolder(
     val mapView: MapView,
+    val uncertaintyOverlay: MayaUncertaintyCircleOverlay,
     val waypointsOverlay: MayaWaypointsOverlay,
     val markerOverlay: MayaCrossMarkerOverlay,
     var lastCenteredTrigger: Long = 0L

@@ -13,4 +13,10 @@ fun interface SpatialReconciliationRepository {
      * - ReconcileLocationUseCaseTest.`network or HTTP failure degrades cleanly to RAW_GPS_FALLBACK`
      */
     suspend fun reconcile(snapshot: SpatialSnapshot): Result<ReconciledFix>
+
+    /**
+     * Lightweight, zero-telemetry Cloud Run cold-start pre-warm (`GET /health`).
+     * Swallows all transport and HTTP errors silently, returning `true` only on HTTP 2xx.
+     */
+    suspend fun warmUp(): Boolean = false
 }

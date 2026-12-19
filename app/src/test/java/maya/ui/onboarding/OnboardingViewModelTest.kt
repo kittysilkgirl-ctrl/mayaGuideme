@@ -188,6 +188,78 @@ class OnboardingViewModelTest {
         assertFalse(state.showByokSetup)
     }
 
+    /**
+     * Requirement: rc4-gold-honesty-and-opsec-hardening / Scenario 4
+     * (release-grade-masked-byok-dialog-with-flag-secure-and-explicit-clear).
+     */
+    @Test
+    fun `RC4 Scenario 4 applyByokEdits preserves masked-unchanged key and clears only explicit channel`() =
+        runBlocking {
+            // Given: both personal keys are already saved in encrypted preferences
+            val store = InMemorySecurePreferencesStore(
+                initialConsentGranted = true,
+                initialGeminiApiKey = "saved-gemini-secret",
+                initialWhat3wordsApiKey = "saved-w3w-secret"
+            )
+            val viewModel = OnboardingViewModel(store, testScope)
+            viewModel.onRuntimePermissionsResolved()
+            assertTrue(viewModel.uiState.value.hasSavedGeminiKey)
+            assertTrue(viewModel.uiState.value.hasSavedWhat3wordsKey)
+
+            // When (1): user opens masked BYOK modal, leaves both inputs blank without tapping Clear, and saves
+            viewModel.openByokSettings()
+            val unchangedGemini = resolveByokEditIntent(
+                typedInput = "",
+                hasSavedKey = viewModel.uiState.value.hasSavedGeminiKey,
+                markedForClear = false
+            )
+            val unchangedW3w = resolveByokEditIntent(
+                typedInput = "   ",
+                hasSavedKey = viewModel.uiState.value.hasSavedWhat3wordsKey,
+                markedForClear = false
+            )
+            assertEquals(ByokKeyEditIntent.KeepExisting, unchangedGemini)
+            assertEquals(ByokKeyEditIntent.KeepExisting, unchangedW3w)
+            viewModel.applyByokEdits(unchangedGemini, unchangedW3w)
+
+            // Then (1): both saved keys remain intact and modal closes cleanly
+            assertEquals("saved-gemini-secret", store.geminiApiKeyFlow.first())
+            assertEquals("saved-w3w-secret", store.what3wordsApiKeyFlow.first())
+            assertFalse(viewModel.uiState.value.showByokSetup)
+
+            // When (2): user explicitly taps Clear on Gemini only while leaving what3words unchanged
+            viewModel.openByokSettings()
+            val clearGemini = resolveByokEditIntent(
+                typedInput = "",
+                hasSavedKey = true,
+                markedForClear = true
+            )
+            val keepW3w = resolveByokEditIntent(
+                typedInput = "",
+                hasSavedKey = true,
+                markedForClear = false
+            )
+            assertEquals(ByokKeyEditIntent.ClearSaved, clearGemini)
+            viewModel.applyByokEdits(clearGemini, keepW3w)
+
+            // Then (2): Gemini key is cleared while what3words key remains untouched
+            assertNull(store.geminiApiKeyFlow.first())
+            assertFalse(viewModel.uiState.value.hasSavedGeminiKey)
+            assertEquals("saved-w3w-secret", store.what3wordsApiKeyFlow.first())
+            assertTrue(viewModel.uiState.value.hasSavedWhat3wordsKey)
+
+            // When (3): user types a replacement key even after toggling Clear -> Replace wins
+            val replaceIntent = resolveByokEditIntent(
+                typedInput = "  AIzaReplacementKey999  ",
+                hasSavedKey = false,
+                markedForClear = true
+            )
+            assertEquals(ByokKeyEditIntent.Replace("AIzaReplacementKey999"), replaceIntent)
+            viewModel.applyByokEdits(replaceIntent, ByokKeyEditIntent.KeepExisting)
+            assertEquals("AIzaReplacementKey999", store.geminiApiKeyFlow.first())
+            assertEquals("saved-w3w-secret", store.what3wordsApiKeyFlow.first())
+        }
+
     @Test
     fun `returning user with persisted consent skips consent and BYOK dialogs and enters Ready`() {
         // Given

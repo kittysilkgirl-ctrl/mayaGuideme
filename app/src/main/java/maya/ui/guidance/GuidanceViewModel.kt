@@ -2,6 +2,7 @@ package maya.ui.guidance
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +105,13 @@ class GuidanceViewModel(
         )
     }
 
+    internal val edgeWarmUpSession = EdgeWarmUpSessionCoordinator(
+        scope = scope,
+        hasReconcileBackend = interactors.reconcileLocationUseCase != null,
+        isOnlineProvider = networkConnectivityProvider::isOnline,
+        warmUpAction = { interactors.reconcileLocationUseCase?.warmUp(consentGranted = true) ?: false }
+    )
+
     init {
         scope.launch {
             combine(
@@ -140,7 +148,9 @@ class GuidanceViewModel(
                             )
                         }
                     }
+                    edgeWarmUpSession.maybeWarmUp(consentGranted = true)
                 } else {
+                    edgeWarmUpSession.reset()
                     compassJob?.cancel()
                     compassJob = null
                     gpsAnchorJob?.cancel()
@@ -168,6 +178,7 @@ class GuidanceViewModel(
 
         if (shouldAutoOpen) {
             hasAutoOpenedCameraOnLaunch = true
+            edgeWarmUpSession.maybeWarmUp(consentGranted = current.consentGranted)
         }
 
         mutableUiState.update { state ->
@@ -212,13 +223,16 @@ class GuidanceViewModel(
         }
 
         val reconcileUseCase = interactors.reconcileLocationUseCase
+        rehideExactLocationText()
         mutableUiState.update {
             it.copy(
+                showExactCoordinates = false,
                 permissionMessage = if (state.hasCameraPermission || reconcileUseCase != null) {
                     null
                 } else {
                     PERMISSION_DENIED_MESSAGE
                 },
+                capturedThumbnail = null,
                 errorDialogMessage = null,
                 isCameraFrameVisible = if (reconcileUseCase != null) false else state.hasCameraPermission,
                 isReconciling = reconcileUseCase != null,
@@ -228,10 +242,7 @@ class GuidanceViewModel(
 
         gpsAnchorJob?.cancel()
         gpsAnchorJob = scope.launch {
-            executeFindMeFlow(
-                ctx = flowContext,
-                what3wordsKey = cachedWhat3wordsKey
-            )
+            flowContext.executeFindMeFlow(what3wordsKey = cachedWhat3wordsKey)
         }
     }
 
@@ -253,8 +264,11 @@ class GuidanceViewModel(
                 )
             }
         } else {
+            rehideExactLocationText()
+            edgeWarmUpSession.maybeWarmUp(consentGranted = state.consentGranted)
             mutableUiState.update {
                 it.copy(
+                    showExactCoordinates = false,
                     isCameraFrameVisible = true,
                     permissionMessage = null,
                     errorDialogMessage = null
@@ -297,8 +311,10 @@ class GuidanceViewModel(
         if (!state.consentGranted || isBusy || !state.hasRequiredPermissions) return
 
         gpsAnchorJob?.cancel()
+        rehideExactLocationText()
         mutableUiState.update {
             it.copy(
+                showExactCoordinates = false,
                 isResolving = true,
                 isReconciling = interactors.reconcileLocationUseCase != null,
                 errorDialogMessage = null,
@@ -333,8 +349,7 @@ class GuidanceViewModel(
                             )
                         )
                     }
-                    executeCapturedPhotoFlow(
-                        ctx = flowContext,
+                    flowContext.executeCapturedPhotoFlow(
                         encoded = encoded,
                         keys = cachedGeminiKey to cachedWhat3wordsKey
                     )
@@ -421,16 +436,35 @@ fun GuidanceViewModel.onPermissionPromptStarted(
  */
 fun GuidanceViewModel.toggleExactCoordinates() {
     val nextVisible = !mutableUiState.value.showExactCoordinates
-    setShowExactCoordinates(nextVisible)
+    mutableUiState.update { it.copy(showExactCoordinates = nextVisible) }
+    scope.launch {
+        preferencesStore.setShowExactCoordinates(nextVisible)
+    }
 }
 
 /**
- * Sets deliberate visibility of exact latitude/longitude coordinates and persists the flag.
+ * Marks the start of a new foreground session (e.g. `ON_START` after backgrounding) and silently
+ * pre-warms `maya-spatial-edge` once if consent is granted and the device is online.
  */
-fun GuidanceViewModel.setShowExactCoordinates(visible: Boolean) {
-    mutableUiState.update { it.copy(showExactCoordinates = visible) }
-    scope.launch {
-        preferencesStore.setShowExactCoordinates(visible)
+fun GuidanceViewModel.onForegroundSessionStarted() {
+    edgeWarmUpSession.onNewForegroundSession(consentGranted = mutableUiState.value.consentGranted)
+}
+
+/**
+ * Auto-rehides any revealed exact location text (`lat/lon` + `what3words`) when the user leaves
+ * the foreground session (`ON_STOP`) (`rc4-gold-honesty-and-opsec-hardening` Scenario 1).
+ */
+fun GuidanceViewModel.onForegroundSessionStopped() {
+    rehideExactLocationText()
+}
+
+internal fun GuidanceViewModel.rehideExactLocationText() {
+    val wasRevealed = mutableUiState.value.showExactCoordinates
+    mutableUiState.update { it.copy(showExactCoordinates = false) }
+    if (wasRevealed) {
+        scope.launch {
+            preferencesStore.setShowExactCoordinates(false)
+        }
     }
 }
 
@@ -491,129 +525,159 @@ private suspend fun collectCompassHeadings(
     }
 }
 
-private data class GuidanceFlowContext(
-    val interactors: GuidanceInteractors,
-    val quotaCoordinator: QuotaLatchCoordinator,
-    val orientationProvider: () -> CompassHeading,
-    val isOnlineProvider: () -> Boolean,
-    val stateFlow: MutableStateFlow<GuidanceUiState>
-)
-
-private suspend fun executeFindMeFlow(
-    ctx: GuidanceFlowContext,
-    what3wordsKey: String?
+private class GuidanceFlowContext(
+    private val interactors: GuidanceInteractors,
+    private val quotaCoordinator: QuotaLatchCoordinator,
+    private val orientationProvider: () -> CompassHeading,
+    private val isOnlineProvider: () -> Boolean,
+    private val stateFlow: MutableStateFlow<GuidanceUiState>
 ) {
-    val consentGranted = ctx.stateFlow.value.consentGranted
-    val reconcileUseCase = ctx.interactors.reconcileLocationUseCase
-    val nowProvider = ctx.interactors.quotaClock::nowEpochMs
-    if (reconcileUseCase != null) {
-        val result = reconcileUseCase.execute(
-            ReconcileInput(
-                consentGranted = consentGranted,
-                imageBase64 = null,
-                what3wordsApiKey = what3wordsKey,
-                orientation = ctx.orientationProvider(),
-                latestMotionProvider = {
-                    MotionSample(
-                        speedMps = null,
-                        headingDegrees = ctx.orientationProvider().azimuthDegrees
-                    )
-                },
-                onLocalGpsReady = { gpsAnchored ->
-                    ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
-                }
+    suspend fun executeFindMeFlow(what3wordsKey: String?) {
+        val consentGranted = stateFlow.value.consentGranted
+        val reconcileUseCase = interactors.reconcileLocationUseCase
+        val nowProvider = interactors.quotaClock::nowEpochMs
+        if (reconcileUseCase != null) {
+            val result = reconcileUseCase.execute(
+                ReconcileInput(
+                    consentGranted = consentGranted,
+                    imageBase64 = null,
+                    what3wordsApiKey = what3wordsKey,
+                    orientation = orientationProvider(),
+                    latestMotionProvider = {
+                        MotionSample(
+                            speedMps = null,
+                            headingDegrees = orientationProvider().azimuthDegrees
+                        )
+                    },
+                    onLocalGpsReady = { gpsAnchored ->
+                        stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
+                    }
+                )
             )
-        )
-        applyReconcileResult(ctx, result, refreshOfflineFlag = true)
-    } else {
-        when (val anchorResult = ctx.interactors.resolveLocationUseCase.acquireGpsAnchor(consentGranted)) {
-            is GuidanceResult.Success -> ctx.stateFlow.update { current ->
-                current.withLocationCentered(anchorResult.value, nowProvider())
-            }
-            is GuidanceResult.Failure -> ctx.stateFlow.update { current ->
-                current.copy(isCameraFrameVisible = false).withResolutionFailure(anchorResult.error)
+            applyReconcileResult(result, refreshOfflineFlag = true)
+        } else {
+            when (val anchorResult = interactors.resolveLocationUseCase.acquireGpsAnchor(consentGranted)) {
+                is GuidanceResult.Success -> stateFlow.update { current ->
+                    current.withLocationCentered(anchorResult.value, nowProvider())
+                }
+                is GuidanceResult.Failure -> stateFlow.update { current ->
+                    current.copy(isCameraFrameVisible = false).withResolutionFailure(anchorResult.error)
+                }
             }
         }
     }
-}
 
-private suspend fun executeCapturedPhotoFlow(
-    ctx: GuidanceFlowContext,
-    encoded: EncodedSpatialImage,
-    keys: Pair<String?, String?>
-) {
-    val reconcileUseCase = ctx.interactors.reconcileLocationUseCase
-    val nowProvider = ctx.interactors.quotaClock::nowEpochMs
-    if (reconcileUseCase != null) {
-        val result = reconcileUseCase.execute(
-            ReconcileInput(
-                consentGranted = ctx.stateFlow.value.consentGranted,
-                imageBase64 = encoded.base64Data,
+    suspend fun executeCapturedPhotoFlow(
+        encoded: EncodedSpatialImage,
+        keys: Pair<String?, String?>
+    ) {
+        val reconcileUseCase = interactors.reconcileLocationUseCase
+        val nowProvider = interactors.quotaClock::nowEpochMs
+        if (reconcileUseCase != null) {
+            val result = reconcileUseCase.execute(
+                ReconcileInput(
+                    consentGranted = stateFlow.value.consentGranted,
+                    imageBase64 = encoded.base64Data,
+                    what3wordsApiKey = keys.second,
+                    orientation = orientationProvider(),
+                    latestMotionProvider = {
+                        MotionSample(
+                            speedMps = null,
+                            headingDegrees = orientationProvider().azimuthDegrees
+                        )
+                    },
+                    onLocalGpsReady = { gpsAnchored ->
+                        stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
+                    }
+                )
+            )
+            applyReconcileResult(result, refreshOfflineFlag = false)
+        } else {
+            val resolvedResult = interactors.resolveLocationUseCase.execute(
+                image = encoded,
+                consentGranted = stateFlow.value.consentGranted,
+                geminiApiKey = keys.first,
                 what3wordsApiKey = keys.second,
-                orientation = ctx.orientationProvider(),
-                latestMotionProvider = {
-                    MotionSample(
-                        speedMps = null,
-                        headingDegrees = ctx.orientationProvider().azimuthDegrees
-                    )
-                },
-                onLocalGpsReady = { gpsAnchored ->
-                    ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
+                onGpsAnchored = { gpsAnchored ->
+                    stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
                 }
             )
-        )
-        applyReconcileResult(ctx, result, refreshOfflineFlag = false)
-    } else {
-        val resolvedResult = ctx.interactors.resolveLocationUseCase.execute(
-            image = encoded,
-            consentGranted = ctx.stateFlow.value.consentGranted,
-            geminiApiKey = keys.first,
-            what3wordsApiKey = keys.second,
-            onGpsAnchored = { gpsAnchored ->
-                ctx.stateFlow.update { it.withLocationCentered(gpsAnchored, nowProvider()) }
+            when (resolvedResult) {
+                is GuidanceResult.Success -> stateFlow.update {
+                    it.withLocationCentered(resolvedResult.value, nowProvider()).copy(
+                        isResolving = false,
+                        errorDialogMessage = null,
+                        quotaDialogUrl = null,
+                        quotaReasonDetail = null
+                    )
+                }
+                is GuidanceResult.Failure -> stateFlow.update {
+                    it.withResolutionFailure(resolvedResult.error)
+                }
             }
-        )
-        when (resolvedResult) {
-            is GuidanceResult.Success -> ctx.stateFlow.update {
-                it.withLocationCentered(resolvedResult.value, nowProvider()).copy(
-                    isResolving = false,
-                    capturedThumbnail = null,
-                    errorDialogMessage = null,
-                    quotaDialogUrl = null,
-                    quotaReasonDetail = null
+        }
+    }
+
+    private suspend fun applyReconcileResult(
+        result: GuidanceResult<maya.domain.reconcile.ReconciledFix>,
+        refreshOfflineFlag: Boolean
+    ) {
+        val nowMs = interactors.quotaClock.nowEpochMs()
+        when (result) {
+            is GuidanceResult.Success -> {
+                val nextDialog = quotaCoordinator.evaluateReconciledFix(
+                    fix = result.value,
+                    currentActiveDialog = stateFlow.value.activeQuotaWarningDialog
                 )
+                stateFlow.update { current ->
+                    val updated = current.withReconciledFix(
+                        fix = result.value,
+                        recordedAtEpochMs = nowMs,
+                        activeQuotaWarningDialog = nextDialog
+                    )
+                    if (refreshOfflineFlag) updated.copy(isOffline = !isOnlineProvider()) else updated
+                }
             }
-            is GuidanceResult.Failure -> ctx.stateFlow.update {
-                it.withResolutionFailure(resolvedResult.error)
+            is GuidanceResult.Failure -> stateFlow.update { current ->
+                val closed = if (refreshOfflineFlag) current.copy(isCameraFrameVisible = false) else current
+                closed.withResolutionFailure(result.error)
             }
         }
     }
 }
 
-private suspend fun applyReconcileResult(
-    ctx: GuidanceFlowContext,
-    result: GuidanceResult<maya.domain.reconcile.ReconciledFix>,
-    refreshOfflineFlag: Boolean
+internal class EdgeWarmUpSessionCoordinator(
+    private val scope: CoroutineScope,
+    private val hasReconcileBackend: Boolean,
+    private val isOnlineProvider: () -> Boolean,
+    private val warmUpAction: suspend () -> Boolean
 ) {
-    val nowMs = ctx.interactors.quotaClock.nowEpochMs()
-    when (result) {
-        is GuidanceResult.Success -> {
-            val nextDialog = ctx.quotaCoordinator.evaluateReconciledFix(
-                fix = result.value,
-                currentActiveDialog = ctx.stateFlow.value.activeQuotaWarningDialog
-            )
-            ctx.stateFlow.update { current ->
-                val updated = current.withReconciledFix(
-                    fix = result.value,
-                    recordedAtEpochMs = nowMs,
-                    activeQuotaWarningDialog = nextDialog
-                )
-                if (refreshOfflineFlag) updated.copy(isOffline = !ctx.isOnlineProvider()) else updated
+    private var warmedInCurrentSession: Boolean = false
+    private var warmUpJob: Job? = null
+
+    fun onNewForegroundSession(consentGranted: Boolean) {
+        warmedInCurrentSession = false
+        maybeWarmUp(consentGranted = consentGranted)
+    }
+
+    fun maybeWarmUp(consentGranted: Boolean) {
+        val eligible = consentGranted && hasReconcileBackend && !warmedInCurrentSession
+        if (!eligible || warmUpJob?.isActive == true || !isOnlineProvider()) return
+        warmedInCurrentSession = true
+        warmUpJob = scope.launch {
+            try {
+                warmUpAction()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Silent cold-start pre-warm: swallow all transport/runtime failures.
             }
         }
-        is GuidanceResult.Failure -> ctx.stateFlow.update { current ->
-            val closed = if (refreshOfflineFlag) current.copy(isCameraFrameVisible = false) else current
-            closed.withResolutionFailure(result.error)
-        }
+    }
+
+    fun reset() {
+        warmUpJob?.cancel()
+        warmUpJob = null
+        warmedInCurrentSession = false
     }
 }

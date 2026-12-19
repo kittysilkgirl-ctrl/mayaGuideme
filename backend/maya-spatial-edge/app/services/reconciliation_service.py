@@ -16,6 +16,7 @@ from app.schemas import (
     QuotaScopeLiteral,
     QuotaStatusDto,
     ReconciledLocation,
+    ReconciliationModeLiteral,
     SpatialReconcileQuotaErrorDto,
     SpatialReconcileRequest,
     SpatialReconcileResponse,
@@ -230,7 +231,8 @@ class ReconciliationService:
             draft.reconciled_location.latitude,
             draft.reconciled_location.longitude,
         )
-        no_grounding = not osm_candidates and request.image_768_highpass_base64 is None
+        has_photo = request.image_768_highpass_base64 is not None
+        no_grounding = not osm_candidates and not has_photo
         must_fallback = (
             draft.fallback_to_raw_gps
             or no_grounding
@@ -244,17 +246,22 @@ class ReconciliationService:
                 accuracy_m=raw.accuracy_m,
             )
             confidence = min(draft.confidence_score, 0.45) if no_grounding else draft.confidence_score
+            visual_frame_used = False
+            reconciliation_mode: ReconciliationModeLiteral = "RAW_GPS_FALLBACK"
+            street_address = None
         else:
             reconciled_loc = draft.reconciled_location
             confidence = draft.confidence_score
+            visual_frame_used = has_photo
+            reconciliation_mode = "VISUAL_AND_OSM" if has_photo else "GPS_AND_OSM_ONLY"
+            street_address = self._ground_street_address(
+                draft_address=draft.street_address,
+                osm_candidates=osm_candidates,
+            )
 
         waypoints = self._ground_waypoints(
             origin=reconciled_loc,
             draft_waypoints=draft.comparable_waypoints,
-            osm_candidates=osm_candidates,
-        )
-        street_address = self._ground_street_address(
-            draft_address=draft.street_address,
             osm_candidates=osm_candidates,
         )
         dest_heading, dest_distance = self._compute_destination_vector(
@@ -270,6 +277,8 @@ class ReconciliationService:
             comparable_waypoints=waypoints,
             heading_to_destination_deg=dest_heading,
             distance_to_destination_m=dest_distance,
+            visual_frame_used=visual_frame_used,
+            reconciliation_mode=reconciliation_mode,
         )
 
     def _build_fallback_response(
@@ -284,22 +293,20 @@ class ReconciliationService:
             accuracy_m=raw.accuracy_m,
         )
         waypoints = self._candidates_to_waypoints(reconciled_loc, osm_candidates[:5])
-        street_address = self._ground_street_address(
-            draft_address=None,
-            osm_candidates=osm_candidates,
-        )
         dest_heading, dest_distance = self._compute_destination_vector(
             origin=reconciled_loc,
             target=request.navigation_target,
         )
         return SpatialReconcileResponse(
             reconciled_location=reconciled_loc,
-            street_address=street_address,
+            street_address=None,
             confidence_score=0.35 if waypoints else 0.2,
             fallback_to_raw_gps=True,
             comparable_waypoints=waypoints,
             heading_to_destination_deg=dest_heading,
             distance_to_destination_m=dest_distance,
+            visual_frame_used=False,
+            reconciliation_mode="RAW_GPS_FALLBACK",
         )
 
     @staticmethod

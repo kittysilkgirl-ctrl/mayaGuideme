@@ -1,0 +1,75 @@
+---
+id: gold-privacy-and-evidence-matrix
+title: Gold Privacy, Storage, Consent & BYOK Routing Evidence Trace (0.1.0-rc4 / DEC-006)
+tags: [privacy, opsec, byok, tink, consent, evidence, rc4]
+---
+
+# Gold Privacy, Storage, Consent & BYOK Routing Evidence Trace (`0.1.0-rc4` / `DEC-006`)
+
+This concept document provides a code-traced audit mapping every user-facing privacy, storage, consent, safety, and personal Bring-Your-Own-Key (BYOK) disclosure in `TelemetryConsentDialog`, `MayaAboutBottomSheet`, `ByokApiKeysDialog`, and `GuidanceScreen` directly to its production implementation and automated verification tests.
+
+## 1. Raw Colour Photos Are Never Stored or Uploaded
+
+- **User-facing claims:**
+  - `TelemetryConsentCopy.BODY` (`app/src/main/java/maya/ui/onboarding/TelemetryConsentDialog.kt`): *"Raw colour photos are never stored or uploaded. During optional cloud spatial checks, only an ephemeral 768px black-and-white high-pass structural edge frame (when you take a picture), GPS coordinates, compass bearing, and network link status are sent over HTTPS to the managed maya-spatial-edge service."*
+  - `MayaAboutCopy.PRIVACY_AND_STORAGE_DISCLOSURE` (`app/src/main/java/maya/ui/guidance/MayaAboutBottomSheet.kt`): *"Raw colour photos are never stored or uploaded. During optional cloud spatial checks, only an ephemeral 768px black-and-white high-pass edge frame, coordinates, and compass bearing are sent over HTTPS."*
+- **Production code enforcement:**
+  - `app/src/main/java/com/mayaguideme/service/camera/CameraCaptureService.kt`: binds CameraX `ImageCapture` purely in-memory (`OnImageCapturedCallback`) with zero `OutputFileOptions` or `MediaStore` URI writes, and closes the `ImageProxy` inside a `use` block immediately after extracting pixels.
+  - `app/src/main/java/maya/domain/image/SpatialImageProcessor.kt` (`class HighPassGrayscaleProcessor`): downscales the frame in RAM so its longest edge is at most `768px`, converts RGB to Rec. 709 luminance (`0.2126 R + 0.7152 G + 0.0722 B`), applies a `3x3` high-pass structural edge kernel, and JPEG-encodes the single-channel grayscale buffer in memory (`ByteArrayOutputStream`) without touching disk.
+  - `app/src/main/java/maya/domain/cache/ColdStartCacheSweeper.kt` (invoked in `MainActivity.onCreate` at `app/src/main/java/maya/ui/MainActivity.kt`): sweeps app-private `cacheDir` temporary image artifacts on every cold start while preserving `cacheDir/osmdroid/tiles`.
+  - `app/src/main/res/xml/network_security_config.xml`: sets `cleartextTrafficPermitted="false"`, enforcing TLS/HTTPS on all outbound mobile connections.
+- **Automated verification:**
+  - `app/src/test/java/maya/domain/image/HighPassGrayscaleProcessorTest.kt`: proves max-dimension clamping (`<= 768px`), channel-equal grayscale output (`R == G == B`), and structural edge extraction.
+  - `app/src/test/java/maya/domain/cache/ColdStartCacheSweeperTest.kt`: proves cold-start cleanup of transient cache files while preserving OSMDroid tiles.
+
+## 2. Managed `maya-spatial-edge` Zero-Database Stateless Design & Redacted Logging
+
+- **User-facing claims:**
+  - `TelemetryConsentCopy.BODY` (`app/src/main/java/maya/ui/onboarding/TelemetryConsentDialog.kt`): *"maya-spatial-edge does not write user frames or coordinates to a database. Standard infrastructure request logs, third-party API processing (Gemini, what3words, and OpenStreetMap Overpass) during cloud checks, OS crash telemetry, and local on-device OpenStreetMap tile caches apply."*
+  - `MayaAboutCopy.PRIVACY_AND_STORAGE_DISCLOSURE` (`app/src/main/java/maya/ui/guidance/MayaAboutBottomSheet.kt`): *"maya-spatial-edge does not write user frames or coordinates to a database; standard infrastructure request logs, third-party API processing (Gemini, what3words, Overpass) during cloud checks, OS crash telemetry, and local on-device OpenStreetMap tile caches apply."*
+- **Production code enforcement:**
+  - `backend/maya-spatial-edge/requirements.txt` and `backend/maya-spatial-edge/app/services/reconciliation_service.py`: the FastAPI Cloud Run service contains zero database drivers, zero ORM layers, and zero Cloud Storage / filesystem writes; `image_768_highpass_base64` and `gps_raw` exist strictly as request-scoped Python variables in RAM for the duration of `POST /v1/spatial/reconcile`.
+  - `backend/maya-spatial-edge/app/main.py`: `StructuredJsonFormatter._EXTRA_KEYS` enforces a closed allowlist of non-secret operational fields (`event`, `path`, `method`, `status_code`, `latency_ms`, `correlation_id`, `has_photo`, `visual_frame_used`, `reconciliation_mode`, `waypoint_count`, `fallback_to_raw_gps`, `gemini_scope`, `w3w_scope`, `what3words_exhausted`, `error_code`, `error_type`). Coordinates, base64 image frames, `X-Gemini-Api-Key`, `X-What3Words-Api-Key`, and managed free-tier secrets are excluded from application log payloads.
+  - `app/src/main/java/maya/domain/usecase/ReconcileLocationUseCase.kt` (`ReconcileInput.toString`) and `app/src/main/java/maya/data/reconcile/SpatialEdgeApiService.kt` (`SpatialEdgeEndpointConfig.toString`): override `toString()` on the Android client so API keys render as `<redacted>` and base64 images render only as `<N chars>`.
+  - `backend/maya-spatial-edge/app/services/reconciliation_service.py` and `app/src/main/java/maya/ui/guidance/GuidanceUiState.kt`: server-attested `visual_frame_used` and `reconciliation_mode` (`VISUAL_AND_OSM`, `GPS_AND_OSM_ONLY`, `RAW_GPS_FALLBACK`) guarantee the `VIS` methodology tile turns green strictly when `maya-spatial-edge` actually triangulated a photo against OpenStreetMap landmarks, and indoor non-landmark captures remain `RAW_GPS_FALLBACK` with `street_address = null`.
+- **Automated verification:**
+  - `backend/maya-spatial-edge/tests/test_reconcile.py` (`test_byok_headers_override_shared_keys_and_map_401_429_to_user_byok_scope`, `test_health_readiness_reports_present_or_missing_without_leaking_secrets`, `test_indoor_non_landmark_photo_sets_raw_gps_fallback_and_visual_frame_used_false`): captures `StructuredJsonFormatter` output and asserts zero shared or personal keys appear in logs or `/health/readiness` responses, and verifies `visual_frame_used` + `reconciliation_mode`.
+  - `app/src/test/java/maya/ui/guidance/Rc4GoldHonestyAndOpsecHardeningTest.kt`: verifies `VIS` health and `ResolutionSource` track server-attested `visualFrameUsed` rather than client upload bytes alone.
+
+## 3. Mandatory Consent Gate, Personal BYOK Header Routing & Location-Text OPSEC
+
+- **User-facing claims:**
+  - `ByokDialogCopy.MANAGED_EDGE_EXPLANATION` (`app/src/main/java/maya/ui/onboarding/ByokApiKeysDialog.kt`): *"Default cloud spatial checks route through the managed maya-spatial-edge service. Optional personal API keys entered below are stored locally on-device via Tink AES-256 encryption and forwarded only as TLS request headers."*
+  - `GuidanceUiState.exactCoordinatesToggleLabel` (`app/src/main/java/maya/ui/guidance/GuidanceUiState.kt`): *"Show exact location text"* / *"Hide exact location text"*.
+- **Consent gating before any coordinates, frames, or `what3words` requests leave the device:**
+  - `app/src/main/java/maya/ui/onboarding/OnboardingViewModel.kt` and `app/src/main/java/maya/ui/onboarding/TelemetryConsentDialog.kt`: first-run launch blocks on `OnboardingStep.ConsentRequired` (`dismissOnBackPress = false`, `dismissOnClickOutside = false`); declining consent sets `consentGranted = false` and exits via `finishAndRemoveTask()`.
+  - `app/src/main/java/maya/domain/usecase/ReconcileLocationUseCase.kt`: both `warmUp(consentGranted)` and `execute(ReconcileInput)` return immediately without reading GPS, cellular telemetry, `maya-spatial-edge`, or `What3WordsResolver` whenever `consentGranted == false`.
+  - `app/src/main/java/maya/data/reconcile/SpatialEdgeApiService.kt` and `backend/maya-spatial-edge/app/main.py`: the client sends `X-Consent-Granted: true` only after consent is persisted, and `maya-spatial-edge` rejects any missing or non-`true` header with `HTTP 403 CONSENT_REQUIRED` before touching Overpass, Gemini, or `what3words`.
+- **Transparent BYOK routing architecture (`X-Gemini-Api-Key` and `X-What3Words-Api-Key`):**
+  - Primary hosted reconciliation path (`POST /v1/spatial/reconcile` in `app/src/main/java/maya/data/reconcile/SpatialEdgeApiService.kt` -> `backend/maya-spatial-edge/app/services/reconciliation_service.py`): when the user saves optional personal keys, the client forwards `X-Gemini-Api-Key` and `X-What3Words-Api-Key` over TLS 1.2+ to `maya-spatial-edge` in ephemeral request RAM. Forwarding `X-What3Words-Api-Key` on the reconcile call lets `maya-spatial-edge` convert the newly reconciled `reconciled_location` coordinate into `///word.word.word` in a single HTTPS round-trip (`What3WordsClient` sends the key strictly via the `X-Api-Key` header, never in URL query parameters), bypass the shared 24-hour free-tier token bucket, and return unified `QuotaStatusDto` diagnostics (`USER_BYOK` `INVALID_KEY` vs `QUOTA_EXCEEDED`). Personal Vertex `AQ.` keys sent as `X-Gemini-Api-Key` are rejected deterministically with `HTTP 401 USER_BYOK_INVALID` (`backend/maya-spatial-edge/app/clients/gemini_client.py`) rather than degrading silently.
+  - Direct on-device fallback path (`app/src/main/java/maya/data/location/HttpWhat3WordsResolver.kt` invoked by `ReconcileLocationUseCase.handleRemoteFailure`): when `maya-spatial-edge` is unreachable or Gemini returns `HTTP 429`, and consent is granted with a personal `what3words` key present, the Android client resolves the local GPS coordinate directly against `https://api.what3words.com/v3/convert-to-3wa` using the `X-Api-Key` request header (never query-string keys).
+- **On-screen location-text OPSEC & accuracy-gated `what3words` honesty:**
+  - `app/src/main/java/maya/ui/guidance/GuidanceUiState.kt` and `app/src/main/java/maya/ui/guidance/GuidanceScreen.kt`: in the default state (`showExactCoordinates == false`), both `visibleExactCoordinates` (`lat/lon`) and `secondaryLocationReadout` (`///word.word.word`) evaluate to `null`, preventing shoulder-surfing of either exact location encoding while keeping the map visible for orientation.
+  - `app/src/main/java/maya/ui/guidance/GuidanceViewModel.kt` and `app/src/main/java/maya/ui/MainActivity.kt`: `showExactCoordinates` auto-rehides back to `false` whenever the user starts a fresh `Find Me` anchor (`onFindMeClick`), opens the camera (`openCameraFrame`), takes a picture (`onTakePicture`), or leaves the foreground session (`MainActivity.onStop` -> `onForegroundSessionStopped`).
+  - `app/src/main/java/maya/domain/reconcile/What3WordsPrecisionPolicy.kt`: gates revealed `what3words` copy by horizontal accuracy (`<= 10.0m` exact `///word.word.word`; `10.0m < acc <= 25.0m` `"Approx. area centre (±N m): ///word.word.word"`; `> 25.0m` withholds the 3-word address completely with `"3-word address withheld — GPS accuracy too wide (±N m)"`) and applies drift hysteresis (`max(8.0m, accuracyMeters * 0.5f)`) so passive GPS jitter does not churn the 3m square.
+- **Automated verification:**
+  - `app/src/test/java/maya/domain/reconcile/What3WordsPrecisionPolicyTest.kt`: tests exact boundary values (`10.0m`, `10.1m`, `25.0m`, `25.1m`, `30.0m`) and drift hysteresis thresholds.
+  - `app/src/test/java/maya/ui/guidance/Rc4GoldHonestyAndOpsecHardeningTest.kt`: proves unified hiding of `lat/lon` + `what3words` by default and auto-rehide across `onFindMeClick`, `openCameraFrame`, and `onForegroundSessionStopped`.
+  - `app/src/test/java/maya/data/reconcile/SpatialEdgeApiServiceTest.kt` and `backend/maya-spatial-edge/tests/test_reconcile.py`: prove consent header enforcement (`HTTP 403 CONSENT_REQUIRED`), TLS header forwarding, and zero query-string API keys.
+
+## 4. On-Device Encrypted Key Storage, `FLAG_SECURE` BYOK Entry, Tile Cache & Zero Analytics SDKs
+
+- **User-facing claims:**
+  - `ByokDialogCopy.MANAGED_EDGE_EXPLANATION` (`app/src/main/java/maya/ui/onboarding/ByokApiKeysDialog.kt`): *"Optional personal API keys entered below are stored locally on-device via Tink AES-256 encryption..."*
+  - `TelemetryConsentCopy.BODY` and `MayaAboutCopy.PRIVACY_AND_STORAGE_DISCLOSURE`: *"...OS crash telemetry, and local on-device OpenStreetMap tile caches apply."*
+  - `MayaAboutCopy.SAFETY_BOUNDARY` and `GuidanceScreenCopy.CALM_GROUNDING_BOUNDARY`: *"Non-emergency boundary: Maya Guide Me is a supplementary orientation aid, not an emergency or life-safety service."*
+- **Production code enforcement:**
+  - `app/src/main/java/maya/core/storage/TinkDataStorePreferencesStore.kt`: encrypts personal Gemini and `what3words` BYOK keys and the random anonymous `installId` via Google Tink `Aead` (`AES256_GCM`) backed by Android Keystore (`android-keystore://maya_master_key`) inside Jetpack DataStore (`maya_secure_prefs.preferences_pb`), with automatic corruption recovery if Keystore material is invalidated.
+  - `app/src/main/res/xml/backup_rules.xml` and `app/src/main/res/xml/data_extraction_rules.xml`: exclude both `datastore/maya_secure_prefs.preferences_pb` and `maya_tink_keyset_prefs.xml` from Android Auto Backup, cloud backup, and device-to-device transfer so encrypted keysets and ciphertext never leave the handset.
+  - `app/src/main/java/maya/ui/onboarding/ByokApiKeysDialog.kt` and `app/src/main/java/maya/ui/onboarding/OnboardingViewModel.kt`: `SecureDialogWindowEffect` sets `WindowManager.LayoutParams.FLAG_SECURE` on the dialog window while open (blocking screenshots and screen recordings); saved keys are never pre-filled into text fields or exposed via a `"Show"` toggle; inputs enforce `PasswordVisualTransformation`, `KeyboardType.Password`, and `autoCorrectEnabled = false`; and `ByokKeyEditIntent` (`KeepExisting`, `Replace`, `ClearSaved`) supports leaving a saved masked key unchanged or clearing a single channel explicitly.
+  - `app/src/main/java/maya/ui/guidance/OsmDroidMapHost.kt` and `app/src/main/java/maya/ui/guidance/MayaUncertaintyCircleOverlay.kt`: configure OSMDroid `6.1.20` tile caching strictly inside app-private `context.cacheDir/osmdroid/tiles` (zero external storage permissions) and render true geodesic accuracy rings via `Polygon.pointsAsCircle` (`GeodesicCircleCalculator.kt`) underneath `MayaCrossMarkerOverlay`.
+  - `app/build.gradle.kts`: bundles zero third-party analytics, advertising, Crashlytics, Sentry, or Firebase SDKs, and injects zero API keys into `BuildConfig`, `strings.xml`, or APK assets.
+- **Automated verification:**
+  - `app/src/test/java/maya/core/storage/TinkDataStorePreferencesStoreTest.kt`: verifies Tink `AES256_GCM` round-trip encryption, per-channel 24h quota latch persistence, and corruption recovery.
+  - `app/src/test/java/maya/ui/onboarding/OnboardingViewModelTest.kt`: verifies `applyByokEdits` and `resolveByokEditIntent` across save, masked-unchanged (`KeepExisting`), and explicit single-key clear (`ClearSaved`).
+  - `app/src/test/java/maya/domain/reconcile/GeodesicCircleCalculatorTest.kt`: verifies geodesic circle perimeter accuracy (`10m`, `30m`, `100m`) at Oxford latitude (`51.75°N`) within `±1.0m`.

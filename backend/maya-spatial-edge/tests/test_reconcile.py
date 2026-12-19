@@ -254,6 +254,8 @@ def test_shared_free_tier_happy_path_returns_200_and_healthy_quota_status() -> N
     assert body["reconciled_location"]["longitude"] == pytest.approx(-1.25768)
     assert body["street_address"] == "Catte Street"
     assert body["what3words"] == "///filled.count.soap"
+    assert body["visual_frame_used"] is False
+    assert body["reconciliation_mode"] == "GPS_AND_OSM_ONLY"
     assert body["quota_status"] == {
         "gemini_exhausted": False,
         "what3words_exhausted": False,
@@ -609,12 +611,37 @@ def test_byok_headers_override_shared_keys_and_map_401_429_to_user_byok_scope() 
             "resupply_window_hours": 24,
         }
 
+        # When (5): Personal Vertex AQ. key sent as BYOK Gemini header -> HTTP 401 USER_BYOK_INVALID (never silent fallback)
+        vertex_aq_key = "AQ.stub-personal-vertex-token-not-real"
+        real_sdk_service = ReconciliationService(
+            overpass_client=_make_overpass_client(),
+            gemini_client=GeminiSpatialClient(api_key=STUB_SHARED_GEMINI_KEY),
+            rate_limiter=limiter,
+            shared_gemini_api_key=STUB_SHARED_GEMINI_KEY,
+            shared_what3words_api_key=STUB_SHARED_W3W_KEY,
+        )
+        aq_client = _make_test_app_with_service(real_sdk_service)
+        aq_401 = aq_client.post(
+            "/v1/spatial/reconcile",
+            headers=_required_headers(gemini_byok=vertex_aq_key),
+            json=_sample_request_body(),
+        )
+        assert aq_401.status_code == 401
+        assert aq_401.json() == {
+            "error_code": "USER_BYOK_INVALID",
+            "exhausted_service": "GEMINI_SPATIAL",
+            "exhausted_scope": "USER_BYOK",
+            "retryable": False,
+            "resupply_window_hours": None,
+        }
+
         # Verify zero BYOK or shared secrets ever leaked into structured JSON logs
         logged_output = log_stream.getvalue()
         assert STUB_USER_GEMINI_KEY not in logged_output
         assert STUB_USER_W3W_KEY not in logged_output
         assert STUB_SHARED_GEMINI_KEY not in logged_output
         assert STUB_SHARED_W3W_KEY not in logged_output
+        assert vertex_aq_key not in logged_output
     finally:
         edge_logger.removeHandler(capture_handler)
 
@@ -626,9 +653,49 @@ def test_byok_headers_override_shared_keys_and_map_401_429_to_user_byok_scope() 
 
 def test_healthz_returns_200_ok() -> None:
     client = TestClient(create_app())
-    res = client.get("/healthz")
-    assert res.status_code == 200
-    assert res.json() == {"status": "ok"}
+    for path in ("/health", "/healthz"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert res.json() == {"status": "ok"}
+
+
+def test_health_readiness_reports_present_or_missing_without_leaking_secrets() -> None:
+    """
+    Requirement: rc3-thumbnail-and-warmup-polish / Scenario 4
+    (backend-health-and-secret-manager-readiness-check).
+    """
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        GEMINI_FREE_TIER_API_KEY=STUB_SHARED_GEMINI_KEY,
+        WHAT3WORDS_FREE_TIER_API_KEY=STUB_SHARED_W3W_KEY,
+        EDGE_FREE_TIER_ENABLED=True,
+    )
+    ready_client = TestClient(app)
+    ready_res = ready_client.get("/health/readiness")
+    assert ready_res.status_code == 200
+    assert ready_res.json() == {
+        "status": "ready",
+        "edge_free_tier_enabled": True,
+        "gemini_free_tier_secret": "PRESENT",
+        "what3words_free_tier_secret": "PRESENT",
+    }
+    assert STUB_SHARED_GEMINI_KEY not in ready_res.text
+    assert STUB_SHARED_W3W_KEY not in ready_res.text
+
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        GEMINI_FREE_TIER_API_KEY="   ",
+        WHAT3WORDS_FREE_TIER_API_KEY=STUB_SHARED_W3W_KEY,
+        EDGE_FREE_TIER_ENABLED=True,
+    )
+    degraded_res = ready_client.get("/health/readiness")
+    assert degraded_res.status_code == 200
+    assert degraded_res.json() == {
+        "status": "degraded",
+        "edge_free_tier_enabled": True,
+        "gemini_free_tier_secret": "MISSING",
+        "what3words_free_tier_secret": "PRESENT",
+    }
+    assert STUB_SHARED_W3W_KEY not in degraded_res.text
 
 
 def test_consent_header_body_cap_and_shared_24h_bucket_guardrails() -> None:
@@ -786,10 +853,58 @@ def test_with_photo_reconcile_triangulates_and_grounds_waypoints() -> None:
     assert res.status_code == 200
     body = res.json()
     assert body["fallback_to_raw_gps"] is False
+    assert body["visual_frame_used"] is True
+    assert body["reconciliation_mode"] == "VISUAL_AND_OSM"
     assert body["confidence_score"] == pytest.approx(0.91)
     assert [w["name"] for w in body["comparable_waypoints"]] == ["Radcliffe Camera"]
     assert body["distance_to_destination_m"] > 180.0
     assert body["heading_to_destination_deg"] is not None
+
+
+def test_indoor_non_landmark_photo_sets_raw_gps_fallback_and_visual_frame_used_false() -> None:
+    """
+    Requirement: rc4-gold-honesty-and-opsec-hardening / Scenario 5
+    (indoor-non-landmark-photo-remains-raw-gps-fallback-without-invented-streets).
+    """
+    indoor_draft = GeminiSpatialDraft(
+        reconciled_location=ReconciledLocation(
+            latitude=51.75200,
+            longitude=-1.25770,
+            accuracy_m=28.0,
+        ),
+        street_address="Invented Indoor Street",
+        confidence_score=0.22,
+        fallback_to_raw_gps=True,
+        comparable_waypoints=[],
+    )
+    gemini = GeminiSpatialClient(
+        api_key=STUB_SHARED_GEMINI_KEY,
+        genai_client=_FakeGenAiClient(
+            lambda _c: SimpleNamespace(
+                text=indoor_draft.model_dump_json(),
+                parsed=indoor_draft,
+            )
+        ),
+    )
+    service = ReconciliationService(
+        overpass_client=_make_overpass_client(),
+        gemini_client=gemini,
+    )
+    client = _make_test_app_with_service(service)
+
+    fake_indoor_jpeg = base64.b64encode(b"\xff\xd8\xff\xe0indoor-wall").decode("ascii")
+    res = client.post(
+        "/v1/spatial/reconcile",
+        headers=_required_headers(),
+        json=_sample_request_body(image_b64=fake_indoor_jpeg, with_target=False),
+    )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["fallback_to_raw_gps"] is True
+    assert body["visual_frame_used"] is False
+    assert body["reconciliation_mode"] == "RAW_GPS_FALLBACK"
+    assert body["street_address"] is None
 
 
 def test_overpass_timeout_and_wild_drift_clamp_safely_to_raw_gps() -> None:
@@ -812,6 +927,8 @@ def test_overpass_timeout_and_wild_drift_clamp_safely_to_raw_gps() -> None:
     )
     assert timeout_res.status_code == 200
     assert timeout_res.json()["fallback_to_raw_gps"] is True
+    assert timeout_res.json()["visual_frame_used"] is False
+    assert timeout_res.json()["reconciliation_mode"] == "RAW_GPS_FALLBACK"
 
     drifted = GeminiSpatialDraft(
         reconciled_location=ReconciledLocation(
@@ -840,4 +957,6 @@ def test_overpass_timeout_and_wild_drift_clamp_safely_to_raw_gps() -> None:
     )
     assert drift_res.status_code == 200
     assert drift_res.json()["fallback_to_raw_gps"] is True
+    assert drift_res.json()["visual_frame_used"] is False
+    assert drift_res.json()["reconciliation_mode"] == "RAW_GPS_FALLBACK"
     assert len(drift_res.json()["comparable_waypoints"]) == 2

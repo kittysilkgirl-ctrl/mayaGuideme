@@ -7,9 +7,15 @@ import maya.domain.model.ResolutionSource
 import maya.domain.model.ResolvedLocation
 import maya.domain.model.TelemetryValidators
 import maya.domain.quota.QuotaChannel
+import maya.domain.reconcile.AcceptedWhat3WordsAnchor
 import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.ReconciliationMode
+import maya.domain.reconcile.What3WordsDisplayDecision
+import maya.domain.reconcile.What3WordsFixCandidate
+import maya.domain.reconcile.What3WordsHysteresisPolicy
+import maya.domain.reconcile.What3WordsPrecisionPolicy
 
 private const val PERCENT_MULTIPLIER = 100f
 private const val MAX_PERCENT = 100
@@ -91,6 +97,7 @@ data class GuidanceUiState(
     val capturedThumbnail: GrayscaleThumbnail? = null,
     val resolvedLocation: ResolvedLocation? = null,
     val reconciledFix: ReconciledFix? = null,
+    val acceptedW3wAnchor: AcceptedWhat3WordsAnchor? = null,
     val comparableWaypoints: List<ComparableWaypoint> = emptyList(),
     val locationSource: LocationSource? = null,
     val lastFixRecordedEpochMs: Long? = null,
@@ -161,20 +168,43 @@ data class GuidanceUiState(
         get() = resolvedLocation != null
 
     /**
-     * Calm toggle action label matching Scenario 6 (`Show exact coordinates` / `Hide exact coordinates`).
+     * Calm toggle action label (`rc4-gold-honesty-and-opsec-hardening` Scenario 1:
+     * `Show exact location text` / `Hide exact location text`).
      */
     val exactCoordinatesToggleLabel: String
-        get() = if (showExactCoordinates) "Hide exact coordinates" else "Show exact coordinates"
+        get() = if (showExactCoordinates) "Hide exact location text" else "Show exact location text"
+
+    private val currentAccuracyMetersFloat: Float?
+        get() {
+            val fixMeters = reconciledFix?.accuracyMeters
+            val locMeters = resolvedLocation?.confidenceMeters?.toFloat()
+            val chosen = fixMeters ?: locMeters ?: return null
+            return chosen.takeIf { it.isFinite() && it >= 0f }
+        }
 
     /**
-     * Secondary readout slot: displays `///word.word.word` when resolved, or revealed coordinates
-     * ONLY when [showExactCoordinates] is `true` (`null` by default when no 3-word address is present).
+     * Accuracy-gated `what3words` presentation decision (`<= 10m` exact, `10m < acc <= 25m`
+     * approx. area centre, `> 25m` withheld) (`rc4-gold-honesty-and-opsec-hardening` Scenario 2).
+     */
+    val what3wordsDisplayDecision: What3WordsDisplayDecision
+        get() {
+            val location = resolvedLocation ?: return What3WordsDisplayDecision.None
+            return What3WordsPrecisionPolicy.evaluate(
+                rawWords = location.what3words,
+                accuracyMeters = currentAccuracyMetersFloat,
+                reportWithheldWhenWordsAbsent = true
+            )
+        }
+
+    /**
+     * Secondary readout slot: strictly `null` by default when [showExactCoordinates] is `false`
+     * so BOTH raw `lat/lon` and `what3words` stay hidden together until explicitly revealed.
+     * When revealed, displays the accuracy-gated [what3wordsDisplayDecision] or [visibleExactCoordinates].
      */
     val secondaryLocationReadout: String?
         get() {
-            val location = resolvedLocation ?: return null
-            val w3w = location.what3words?.trim()?.takeIf { it.isNotEmpty() }
-            return w3w ?: visibleExactCoordinates
+            if (!showExactCoordinates || resolvedLocation == null) return null
+            return what3wordsDisplayDecision.displayText ?: visibleExactCoordinates
         }
 
     /**
@@ -290,18 +320,27 @@ data class GuidanceUiState(
         else -> MethodologyHealth.INACTIVE
     }
 
-    private fun computeVisHealth(isHostedFresh: Boolean): MethodologyHealth = when {
-        consentGranted && isHostedFresh && reconciledFix?.visualFrameSubmitted == true ->
-            MethodologyHealth.ACTIVE
-        consentGranted && hasCameraPermission -> MethodologyHealth.STANDBY_OR_FALLBACK
-        else -> MethodologyHealth.INACTIVE
+    private fun computeVisHealth(isHostedFresh: Boolean): MethodologyHealth {
+        val serverAttestedVisual = reconciledFix?.visualFrameUsed == true &&
+            reconciledFix.reconciliationMode == ReconciliationMode.VISUAL_AND_OSM
+        return when {
+            consentGranted && isHostedFresh && serverAttestedVisual ->
+                MethodologyHealth.ACTIVE
+            consentGranted && hasCameraPermission -> MethodologyHealth.STANDBY_OR_FALLBACK
+            else -> MethodologyHealth.INACTIVE
+        }
     }
 
     private fun computeW3wHealth(hasFreshFix: Boolean): MethodologyHealth {
-        val hasResolvedWords = !resolvedLocation?.what3words.isNullOrBlank()
+        val decision = what3wordsDisplayDecision
+        val hasUsableWords = decision is What3WordsDisplayDecision.Exact ||
+            decision is What3WordsDisplayDecision.ApproxAreaCentre
+        val isWithheldWide = decision is What3WordsDisplayDecision.WithheldWideAccuracy
+        val hasRawWords = !resolvedLocation?.what3words.isNullOrBlank()
         return when {
-            consentGranted && hasResolvedWords && hasFreshFix -> MethodologyHealth.ACTIVE
-            consentGranted && (isWhat3wordsExhausted || hasWhat3wordsByok || hasResolvedWords) ->
+            consentGranted && hasUsableWords && hasFreshFix -> MethodologyHealth.ACTIVE
+            consentGranted &&
+                (isWhat3wordsExhausted || hasWhat3wordsByok || hasRawWords || isWithheldWide) ->
                 MethodologyHealth.STANDBY_OR_FALLBACK
             else -> MethodologyHealth.INACTIVE
         }
@@ -335,25 +374,44 @@ private fun buildVerifiedGroundingSentence(
  */
 internal fun GuidanceUiState.withLocationCentered(
     location: ResolvedLocation,
-    recordedAtEpochMs: Long = System.currentTimeMillis()
-): GuidanceUiState = copy(
-    resolvedLocation = location,
-    lastFixRecordedEpochMs = recordedAtEpochMs,
-    mapCenterTrigger = mapCenterTrigger + 1L
-)
+    recordedAtEpochMs: Long = System.currentTimeMillis(),
+    isExplicitUserCapture: Boolean = true
+): GuidanceUiState {
+    val hysteresis = What3WordsHysteresisPolicy.evaluate(
+        previousAnchor = acceptedW3wAnchor,
+        candidate = What3WordsFixCandidate(
+            latitude = location.latitude,
+            longitude = location.longitude,
+            accuracyMeters = location.confidenceMeters.toFloat(),
+            candidateWords = location.what3words,
+            isExplicitUserCapture = isExplicitUserCapture
+        )
+    )
+    return copy(
+        resolvedLocation = location.copy(what3words = hysteresis.effectiveWords),
+        acceptedW3wAnchor = hysteresis.updatedAnchor,
+        lastFixRecordedEpochMs = recordedAtEpochMs,
+        mapCenterTrigger = mapCenterTrigger + 1L
+    )
+}
 
 /**
  * Pure state reducer applying a hosted or fallback [ReconciledFix] from `maya-spatial-edge`,
- * centering the OSMDroid map, recording fix timestamp, and suppressing unverified landmarks on fallback.
+ * centering the OSMDroid map, recording fix timestamp, applying `what3words` drift hysteresis,
+ * and suppressing unverified landmarks on fallback.
  */
 internal fun GuidanceUiState.withReconciledFix(
     fix: ReconciledFix,
     recordedAtEpochMs: Long = System.currentTimeMillis(),
-    activeQuotaWarningDialog: QuotaWarningDialogUiModel? = this.activeQuotaWarningDialog
+    activeQuotaWarningDialog: QuotaWarningDialogUiModel? = this.activeQuotaWarningDialog,
+    isExplicitUserCapture: Boolean = true
 ): GuidanceUiState {
     val isHosted = fix.locationSource == LocationSource.HOSTED_RECONCILED
+    val attestedVisual = isHosted &&
+        fix.visualFrameUsed &&
+        fix.reconciliationMode == ReconciliationMode.VISUAL_AND_OSM
     val mappedSource = when {
-        isHosted && fix.visualFrameSubmitted -> ResolutionSource.VISUAL_AND_TELEMETRY_FUSION
+        attestedVisual -> ResolutionSource.VISUAL_AND_TELEMETRY_FUSION
         isHosted -> ResolutionSource.TELEMETRY_REFINED
         else -> ResolutionSource.GPS_ANCHORED
     }
@@ -362,27 +420,38 @@ internal fun GuidanceUiState.withReconciledFix(
     } else {
         null
     }
-    val verifiedWaypoints = if (isHosted) fix.comparableWaypoints else emptyList()
+    val hysteresis = What3WordsHysteresisPolicy.evaluate(
+        previousAnchor = acceptedW3wAnchor,
+        candidate = What3WordsFixCandidate(
+            latitude = fix.latitude,
+            longitude = fix.longitude,
+            accuracyMeters = fix.accuracyMeters,
+            candidateWords = fix.what3words,
+            isExplicitUserCapture = isExplicitUserCapture
+        )
+    )
+    val effectiveFix = fix.copy(what3words = hysteresis.effectiveWords)
+    val verifiedWaypoints = if (isHosted) effectiveFix.comparableWaypoints else emptyList()
     val updatedLocation = ResolvedLocation(
-        latitude = fix.latitude,
-        longitude = fix.longitude,
-        confidenceMeters = fix.accuracyMeters.toDouble(),
-        latLonDisplay = TelemetryValidators.formatLatLon(fix.latitude, fix.longitude),
+        latitude = effectiveFix.latitude,
+        longitude = effectiveFix.longitude,
+        confidenceMeters = effectiveFix.accuracyMeters.toDouble(),
+        latLonDisplay = TelemetryValidators.formatLatLon(effectiveFix.latitude, effectiveFix.longitude),
         streetAddress = resolvedStreet,
-        what3words = fix.what3words,
+        what3words = hysteresis.effectiveWords,
         resolutionSource = mappedSource
     )
-    val w3wExhausted = fix.quotaStatus?.what3wordsExhausted == true ||
-        fix.quotaFailure?.exhaustedService == QuotaChannel.WHAT3WORDS ||
-        (!isHosted && fix.what3words.isNullOrBlank())
+    val w3wExhausted = effectiveFix.quotaStatus?.what3wordsExhausted == true ||
+        effectiveFix.quotaFailure?.exhaustedService == QuotaChannel.WHAT3WORDS ||
+        (!isHosted && hysteresis.effectiveWords.isNullOrBlank())
     return copy(
         isResolving = false,
         isReconciling = false,
-        capturedThumbnail = null,
         resolvedLocation = updatedLocation,
-        reconciledFix = fix,
+        reconciledFix = effectiveFix,
+        acceptedW3wAnchor = hysteresis.updatedAnchor,
         comparableWaypoints = verifiedWaypoints,
-        locationSource = fix.locationSource,
+        locationSource = effectiveFix.locationSource,
         lastFixRecordedEpochMs = recordedAtEpochMs,
         mapCenterTrigger = mapCenterTrigger + 1L,
         isWhat3wordsExhausted = w3wExhausted,

@@ -48,6 +48,12 @@ _INVALID_KEY_MARKERS = (
     "api key not valid",
     "api key expired",
     "bad api key",
+    "api keys are not supported",
+    "api key not supported",
+    "project/location or api key",
+    "invalid authentication",
+    "unauthenticated",
+    "permission_denied",
 )
 
 _GEMINI_RESPONSE_SCHEMA = types.Schema(
@@ -138,8 +144,11 @@ def classify_gemini_upstream_error(
     blob = " ".join(parts_to_scan).lower()
 
     if scope == "USER_BYOK":
-        is_key_rejected = status_code in (401, 403) or (
-            status_code == 400 and any(marker in blob for marker in _INVALID_KEY_MARKERS)
+        has_invalid_marker = any(marker in blob for marker in _INVALID_KEY_MARKERS)
+        is_key_rejected = (
+            status_code in (401, 403)
+            or (status_code == 400 and has_invalid_marker)
+            or (status_code is None and has_invalid_marker)
         )
         if is_key_rejected:
             return SpatialQuotaHttpError(
@@ -247,6 +256,19 @@ class GeminiSpatialClient:
         Executes grounded spatial reconciliation against Gemini using structured JSON output.
         Raises SpatialQuotaHttpError on classified 401/429 quota/key responses.
         """
+        trimmed_override = (api_key_override or "").strip()
+        if scope == "USER_BYOK" and trimmed_override.startswith("AQ."):
+            raise SpatialQuotaHttpError(
+                http_status=401,
+                dto=SpatialReconcileQuotaErrorDto(
+                    error_code="USER_BYOK_INVALID",
+                    exhausted_service="GEMINI_SPATIAL",
+                    exhausted_scope="USER_BYOK",
+                    retryable=False,
+                    resupply_window_hours=None,
+                ),
+            )
+
         prompt_text = self._build_grounding_prompt(request, osm_candidates)
         parts: list[Any] = [types.Part.from_text(text=prompt_text)]
 
@@ -350,7 +372,10 @@ class GeminiSpatialClient:
             "attached 768px high-pass grayscale frame against `overpass_forward_cone_candidates` "
             "to triangulate `reconciled_location`, set `street_address` to the grounded street/landmark "
             "name when present, set `fallback_to_raw_gps` to false when grounded with confidence >= 0.5, "
-            "and select up to 5 comparable_waypoints. "
+            "and select up to 5 comparable_waypoints; if the frame depicts an indoor room/interior or "
+            "contains no recognizable outdoor street, building, or landmark features matching "
+            "`overpass_forward_cone_candidates`, you MUST set `fallback_to_raw_gps` to true and "
+            "`confidence_score` <= 0.35 instead of guessing from GPS alone. "
             "If `mode` is `osm_and_telemetry_only` and `overpass_forward_cone_candidates` is non-empty, "
             "anchor `reconciled_location` near `gps_raw` snapped cleanly to the pedestrian network, "
             "set `street_address` from grounded OSM candidates, set `fallback_to_raw_gps` to false with "

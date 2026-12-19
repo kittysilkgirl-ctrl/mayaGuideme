@@ -35,6 +35,17 @@ data class ByokFormValues(
 )
 
 /**
+ * Explicit user edit intent for a masked personal BYOK channel so leaving a masked field blank
+ * preserves an already-saved key rather than accidentally wiping it (`rc4-gold-honesty-and-opsec-hardening`
+ * Scenario 4).
+ */
+sealed interface ByokKeyEditIntent {
+    data object KeepExisting : ByokKeyEditIntent
+    data class Replace(val newKey: String) : ByokKeyEditIntent
+    data object ClearSaved : ByokKeyEditIntent
+}
+
+/**
  * Immutable UI state representing the deterministic [OnboardingStep] sequence and
  * Settings-invoked Bring-Your-Own-Key (BYOK) personal API keys.
  */
@@ -52,6 +63,12 @@ data class OnboardingUiState(
 
     val showConsentDialog: Boolean
         get() = step == OnboardingStep.ConsentRequired && !shouldExitApp
+
+    val hasSavedGeminiKey: Boolean
+        get() = !geminiApiKey.isNullOrBlank()
+
+    val hasSavedWhat3wordsKey: Boolean
+        get() = !what3wordsApiKey.isNullOrBlank()
 }
 
 /**
@@ -175,6 +192,40 @@ class OnboardingViewModel(
     }
 
     /**
+     * Applies explicit masked BYOK channel intents ([ByokKeyEditIntent.KeepExisting],
+     * [ByokKeyEditIntent.Replace], or [ByokKeyEditIntent.ClearSaved]) so only modified channels
+     * write to [SecurePreferencesStore] or reset their 24-hour quota latch.
+     */
+    fun applyByokEdits(
+        geminiIntent: ByokKeyEditIntent,
+        what3wordsIntent: ByokKeyEditIntent
+    ) {
+        scope.launch {
+            runStorageWrite(STORAGE_BYOK_ERROR) {
+                val previous = _uiState.value
+                val nextGemini = applyChannelIntent(
+                    intent = geminiIntent,
+                    existing = previous.geminiApiKey,
+                    persist = preferencesStore::setGeminiApiKey
+                )
+                val nextW3w = applyChannelIntent(
+                    intent = what3wordsIntent,
+                    existing = previous.what3wordsApiKey,
+                    persist = preferencesStore::setWhat3wordsApiKey
+                )
+                _uiState.update { current ->
+                    current.copy(
+                        geminiApiKey = nextGemini,
+                        what3wordsApiKey = nextW3w,
+                        showByokSetup = false,
+                        storageError = null
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Surgically updates or clears changed personal BYOK keys (resetting only the modified
      * channel's 24-hour quota latch) and closes the Settings modal.
      */
@@ -182,29 +233,12 @@ class OnboardingViewModel(
         geminiApiKey: String?,
         what3wordsApiKey: String?
     ) {
-        scope.launch {
-            runStorageWrite(STORAGE_BYOK_ERROR) {
-                val normalizedGemini = geminiApiKey?.trim()?.takeIf { it.isNotEmpty() }
-                val normalizedWhat3words = what3wordsApiKey?.trim()?.takeIf { it.isNotEmpty() }
-                val previous = _uiState.value
-
-                if (normalizedGemini != previous.geminiApiKey || normalizedGemini != null) {
-                    preferencesStore.setGeminiApiKey(normalizedGemini)
-                }
-                if (normalizedWhat3words != previous.what3wordsApiKey || normalizedWhat3words != null) {
-                    preferencesStore.setWhat3wordsApiKey(normalizedWhat3words)
-                }
-
-                _uiState.update { current ->
-                    current.copy(
-                        geminiApiKey = normalizedGemini,
-                        what3wordsApiKey = normalizedWhat3words,
-                        showByokSetup = false,
-                        storageError = null
-                    )
-                }
-            }
-        }
+        val geminiTrimmed = geminiApiKey?.trim()?.takeIf { it.isNotEmpty() }
+        val w3wTrimmed = what3wordsApiKey?.trim()?.takeIf { it.isNotEmpty() }
+        applyByokEdits(
+            geminiIntent = geminiTrimmed?.let(ByokKeyEditIntent::Replace) ?: ByokKeyEditIntent.ClearSaved,
+            what3wordsIntent = w3wTrimmed?.let(ByokKeyEditIntent::Replace) ?: ByokKeyEditIntent.ClearSaved
+        )
     }
 
     /**
@@ -254,5 +288,28 @@ class OnboardingViewModel(
     private companion object {
         const val STORAGE_CONSENT_ERROR = "Unable to save consent securely. Please try again."
         const val STORAGE_BYOK_ERROR = "Unable to save API keys securely. Please try again."
+    }
+}
+
+private suspend fun applyChannelIntent(
+    intent: ByokKeyEditIntent,
+    existing: String?,
+    persist: suspend (String?) -> Unit
+): String? = when (intent) {
+    ByokKeyEditIntent.KeepExisting -> existing
+    ByokKeyEditIntent.ClearSaved -> {
+        if (existing != null) {
+            persist(null)
+        }
+        null
+    }
+    is ByokKeyEditIntent.Replace -> {
+        val normalized = intent.newKey.trim().takeIf { it.isNotEmpty() }
+        if (normalized == null) {
+            existing
+        } else {
+            persist(normalized)
+            normalized
+        }
     }
 }

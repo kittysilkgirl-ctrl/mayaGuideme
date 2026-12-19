@@ -215,10 +215,10 @@ class GuidanceViewModelTest {
         )
         val completed = viewModel.uiState.value
 
-        // Then: spinner hidden, map enriched with address, thumbnail dismissed, raw lat/lon hidden by default
+        // Then: spinner hidden, map enriched with address, thumbnail persisted (RC3 Scenario 2), coords hidden
         assertFalse(completed.isResolving)
         assertTrue(completed.isFindMeEnabled)
-        assertNull(completed.capturedThumbnail)
+        assertNotNull(completed.capturedThumbnail)
         assertEquals("High Street, Oxford", completed.visibleStreetAddress)
         assertNull(completed.secondaryLocationReadout)
         viewModel.toggleExactCoordinates()
@@ -262,9 +262,11 @@ class GuidanceViewModelTest {
         viewModel.onTakePicture()
         val state = viewModel.uiState.value
 
-        // Then
+        // Then: hidden by default (RC4 Scenario 1); prefers what3words over lat/lon once revealed
         assertNull(state.visibleStreetAddress)
-        assertEquals("///filled.count.soap", state.secondaryLocationReadout)
+        assertNull(state.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertEquals("///filled.count.soap", viewModel.uiState.value.secondaryLocationReadout)
     }
 
     /**
@@ -620,15 +622,17 @@ class GuidanceViewModelTest {
         viewModel.onTakePicture()
         val state = viewModel.uiState.value
 
-        // Then: base64 image sent, UI unlocked, thumbnail cleared, reconciled location rendered
+        // Then: base64 image sent, UI unlocked, thumbnail retained (RC3 Scenario 2), reconciled location rendered
         assertEquals("dGVzdA==", receivedImageBase64)
         assertFalse(state.isResolving)
         assertFalse(state.isReconciling)
-        assertNull(state.capturedThumbnail)
+        assertNotNull(state.capturedThumbnail)
         assertEquals(maya.domain.reconcile.LocationSource.HOSTED_RECONCILED, state.locationSource)
         assertNull(state.secondaryLocationReadout)
         viewModel.toggleExactCoordinates()
         assertEquals("51.75300, -1.25500", viewModel.uiState.value.secondaryLocationReadout)
+        viewModel.onFindMeClick()
+        assertNull(viewModel.uiState.value.capturedThumbnail)
     }
 
     @Test
@@ -717,8 +721,10 @@ class GuidanceViewModelTest {
         viewModel.onFindMeClick()
         val state = viewModel.uiState.value
 
-        // Then: ///index.home.raft populated, TELEMETRY_REFINED recorded, GPS/IMU/OSM/W3W ACTIVE, VIS STANDBY
-        assertEquals("///index.home.raft", state.secondaryLocationReadout)
+        // Then: ///index.home.raft hidden by default until revealed, TELEMETRY_REFINED recorded, W3W ACTIVE
+        assertNull(state.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertEquals("///index.home.raft", viewModel.uiState.value.secondaryLocationReadout)
         assertEquals(ResolutionSource.TELEMETRY_REFINED, state.resolvedLocation?.resolutionSource)
         val fixTs = requireNotNull(state.lastFixRecordedEpochMs)
         val freshTiles = state.methodologyTilesAt(fixTs + 10_000L).associate { it.id to it.health }
@@ -747,7 +753,8 @@ class GuidanceViewModelTest {
                         longitude = -1.25400,
                         accuracyMeters = 3.5f,
                         confidenceScore = 0.93f,
-                        locationSource = maya.domain.reconcile.LocationSource.HOSTED_RECONCILED
+                        locationSource = maya.domain.reconcile.LocationSource.HOSTED_RECONCILED,
+                        visualFrameUsed = true
                     )
                 )
             }

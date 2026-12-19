@@ -40,6 +40,7 @@ import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceViewModel
 import maya.ui.guidance.MethodologyHealth
 import maya.ui.guidance.MethodologyTileId
+import maya.ui.guidance.toggleExactCoordinates
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -104,15 +105,23 @@ class SettingsManualEndpointOverrideTest {
                 }
             }
 
-            // Then: sends X-Consent-Granted + X-Maya-Install-Id with zero Authorization header
-            val firstReq = recordedRequests.single()
+            // Then: silent GET /health pre-warm carries zero telemetry headers, and POST reconcile omits Authorization
+            val healthReq = recordedRequests.single { it.url.encodedPath == "/health" }
+            assertEquals("GET", healthReq.method)
+            assertNull(healthReq.header("Authorization"))
+            assertNull(healthReq.header("X-Maya-Install-Id"))
+            assertNull(healthReq.header("X-Consent-Granted"))
+
+            val firstReq = recordedRequests.single { it.url.encodedPath == "/v1/spatial/reconcile" }
             assertEquals(EXPECTED_RECONCILE_URL, firstReq.url.toString())
             assertNull(firstReq.header("Authorization"))
             assertNull(firstReq.header("X-Gemini-Api-Key"))
             assertNull(firstReq.header("X-What3Words-Api-Key"))
             assertEquals("true", firstReq.header("X-Consent-Granted"))
             assertNotNull(firstReq.header("X-Maya-Install-Id"))
-            assertEquals("///filled.count.soap", outOfBoxState.secondaryLocationReadout)
+            assertNull(outOfBoxState.secondaryLocationReadout)
+            guidanceVm.toggleExactCoordinates()
+            assertEquals("///filled.count.soap", guidanceVm.uiState.value.secondaryLocationReadout)
             val tiles = outOfBoxState.methodologyTilesAt().associate { it.id to it.health }
             assertEquals(MethodologyHealth.ACTIVE, tiles[MethodologyTileId.OSM])
             assertEquals(MethodologyHealth.ACTIVE, tiles[MethodologyTileId.W3W])
@@ -157,10 +166,12 @@ class SettingsManualEndpointOverrideTest {
 
             guidanceVm.onFindMeClick()
             awaitCondition {
-                guidanceVm.uiState.value.takeIf { !it.isReconciling && recordedRequests.size == 2 }
+                val reconcileCount = recordedRequests.count { it.url.encodedPath == "/v1/spatial/reconcile" }
+                guidanceVm.uiState.value.takeIf { !it.isReconciling && reconcileCount == 2 }
             }
-            assertEquals("AIzaStubUserKey123", recordedRequests[1].header("X-Gemini-Api-Key"))
-            assertEquals("w3wUserKey456", recordedRequests[1].header("X-What3Words-Api-Key"))
+            val reconcileReqsAfterSave = recordedRequests.filter { it.url.encodedPath == "/v1/spatial/reconcile" }
+            assertEquals("AIzaStubUserKey123", reconcileReqsAfterSave[1].header("X-Gemini-Api-Key"))
+            assertEquals("w3wUserKey456", reconcileReqsAfterSave[1].header("X-What3Words-Api-Key"))
 
             // When (Scenario 3): user clears ONLY Gemini key while keeping what3words key
             onboardingVm.openByokSettings()
@@ -170,15 +181,17 @@ class SettingsManualEndpointOverrideTest {
 
             guidanceVm.onFindMeClick()
             awaitCondition {
-                guidanceVm.uiState.value.takeIf { !it.isReconciling && recordedRequests.size == 3 }
+                val reconcileCount = recordedRequests.count { it.url.encodedPath == "/v1/spatial/reconcile" }
+                guidanceVm.uiState.value.takeIf { !it.isReconciling && reconcileCount == 3 }
             }
 
             // Then (Scenario 3): omits X-Gemini-Api-Key while preserving X-What3Words-Api-Key & installId
-            val clearedReq = recordedRequests[2]
+            val reconcileReqsFinal = recordedRequests.filter { it.url.encodedPath == "/v1/spatial/reconcile" }
+            val clearedReq = reconcileReqsFinal[2]
             assertNull(clearedReq.header("X-Gemini-Api-Key"))
             assertEquals("w3wUserKey456", clearedReq.header("X-What3Words-Api-Key"))
             assertEquals(
-                recordedRequests[0].header("X-Maya-Install-Id"),
+                reconcileReqsFinal[0].header("X-Maya-Install-Id"),
                 clearedReq.header("X-Maya-Install-Id")
             )
         }
@@ -200,9 +213,14 @@ class SettingsManualEndpointOverrideTest {
         .addInterceptor { chain ->
             val req = chain.request()
             recordedRequests += req
-            val is429 = shouldReturn429()
+            val isHealth = req.url.encodedPath == "/health"
+            val is429 = !isHealth && shouldReturn429()
             val code = if (is429) HTTP_TOO_MANY_REQUESTS else HTTP_OK
-            val body = if (is429) MOCK_SHARED_429_JSON else MOCK_EDGE_200_JSON
+            val body = when {
+                isHealth -> """{"status":"ok"}"""
+                is429 -> MOCK_SHARED_429_JSON
+                else -> MOCK_EDGE_200_JSON
+            }
             Response.Builder()
                 .request(req)
                 .protocol(Protocol.HTTP_1_1)
@@ -236,7 +254,8 @@ class SettingsManualEndpointOverrideTest {
                     what3wordsApiKey = store.what3wordsApiKeyFlow.first()
                 )
             },
-            ioDispatcher = Dispatchers.Unconfined
+            ioDispatcher = Dispatchers.Unconfined,
+            warmUpBaseUrlProvider = { PUBLIC_RELEASE_EDGE_URL }
         )
         val reconcileUseCase = ReconcileLocationUseCase(
             repository = repository,

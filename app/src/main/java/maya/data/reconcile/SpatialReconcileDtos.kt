@@ -13,6 +13,7 @@ import maya.domain.quota.QuotaScope
 import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.ReconciliationMode
 import maya.domain.reconcile.SpatialQuotaErrorCode
 import maya.domain.reconcile.SpatialQuotaFailure
 import maya.domain.reconcile.SpatialQuotaStatus
@@ -129,6 +130,8 @@ data class SpatialReconcileResponseDto(
     val what3words: String? = null,
     val matchedLandmarkName: String? = null,
     val groundingSentence: String? = null,
+    val visualFrameUsed: Boolean = false,
+    val reconciliationMode: String? = null,
     val quotaStatus: QuotaStatusDto? = null
 )
 
@@ -252,6 +255,11 @@ fun parseSpatialReconcileResponseDto(jsonText: String): SpatialReconcileResponse
     } else {
         null
     }
+    val visualUsed = root["visual_frame_used"].asBoolean() ?: false
+    val rawMode = root["reconciliation_mode"].asString()?.trim()?.takeIf { it.isNotEmpty() }
+    require(rawMode == null || rawMode in ALLOWED_RECONCILIATION_MODES) {
+        "Invalid reconciliation_mode: $rawMode"
+    }
 
     return SpatialReconcileResponseDto(
         reconciledLocation = ReconciledLocationDto(lat, lon, acc),
@@ -264,6 +272,8 @@ fun parseSpatialReconcileResponseDto(jsonText: String): SpatialReconcileResponse
         what3words = root["what3words"].asString()?.trim()?.takeIf { it.isNotEmpty() },
         matchedLandmarkName = root["matched_landmark_name"].asString()?.trim()?.takeIf { it.isNotEmpty() },
         groundingSentence = root["grounding_sentence"].asString()?.trim()?.takeIf { it.isNotEmpty() },
+        visualFrameUsed = visualUsed,
+        reconciliationMode = rawMode,
         quotaStatus = parsedQuota
     )
 }
@@ -418,12 +428,22 @@ fun SpatialReconcileResponseDto.toDomain(): ReconciledFix {
             bearingDegrees = dto.bearingDeg
         )
     }
+    val parsedMode = reconciliationMode?.let(ReconciliationMode::valueOf)
+    val isRawFallback = fallbackToRawGps || parsedMode == ReconciliationMode.RAW_GPS_FALLBACK
+    val attestedVisual = !isRawFallback &&
+        visualFrameUsed &&
+        (parsedMode == null || parsedMode == ReconciliationMode.VISUAL_AND_OSM)
+    val effectiveMode = when {
+        isRawFallback -> ReconciliationMode.RAW_GPS_FALLBACK
+        attestedVisual -> ReconciliationMode.VISUAL_AND_OSM
+        else -> ReconciliationMode.GPS_AND_OSM_ONLY
+    }
     return ReconciledFix(
         latitude = reconciledLocation.latitude,
         longitude = reconciledLocation.longitude,
         accuracyMeters = reconciledLocation.accuracyM,
         confidenceScore = confidenceScore,
-        locationSource = if (fallbackToRawGps) {
+        locationSource = if (isRawFallback) {
             LocationSource.RAW_GPS_FALLBACK
         } else {
             LocationSource.HOSTED_RECONCILED
@@ -431,14 +451,22 @@ fun SpatialReconcileResponseDto.toDomain(): ReconciledFix {
         comparableWaypoints = WaypointDeduplicator.deduplicate(mappedWaypoints),
         headingToDestinationDeg = headingToDestinationDeg,
         distanceToDestinationMeters = distanceToDestinationM,
-        streetAddress = streetAddress,
+        streetAddress = if (isRawFallback) null else streetAddress,
         what3words = what3words,
         matchedLandmarkName = matchedLandmarkName,
         groundingSentence = groundingSentence,
-        quotaStatus = quotaStatus?.toDomain()
+        quotaStatus = quotaStatus?.toDomain(),
+        visualFrameSubmitted = attestedVisual,
+        visualFrameUsed = attestedVisual,
+        reconciliationMode = effectiveMode
     )
 }
 
+private val ALLOWED_RECONCILIATION_MODES = setOf(
+    "VISUAL_AND_OSM",
+    "GPS_AND_OSM_ONLY",
+    "RAW_GPS_FALLBACK"
+)
 private val ALLOWED_SCOPES = setOf("SHARED_FREE_TIER", "USER_BYOK")
 private val ALLOWED_SERVICES = setOf("GEMINI_SPATIAL", "WHAT3WORDS")
 private val ALLOWED_W3W_REASONS = setOf("QUOTA_EXCEEDED", "INVALID_KEY")

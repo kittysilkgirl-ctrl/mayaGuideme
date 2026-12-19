@@ -57,6 +57,13 @@
       "priority": "critical",
       "updated_at": "2026-11-28T13:06:00Z",
       "summary": "Mandatory end-of-session closeout checklist: build/TODO audit, requirement YAML status updates, OKF index/manifest refresh, and Git/Drive push."
+    },
+    {
+      "id": "gold-privacy-and-evidence-matrix",
+      "path": ".okf/concepts/gold-privacy-and-evidence-matrix.md",
+      "priority": "critical",
+      "updated_at": "2026-12-17T00:50:00Z",
+      "summary": "Code-traced Gold-review privacy, storage, structured-logging, backup-exclusion, and BYOK TLS routing evidence list."
     }
   ],
   "requirements": [
@@ -140,6 +147,24 @@
       "priority": "critical",
       "updated_at": "2026-12-16T01:48:00Z",
       "summary": "0.1.0-rc2 Gold-review hardening: deterministic sequential OnboardingStep without first-run BYOK interruption, honest managed-edge/privacy/grounding copy ('Take your time'), default-hidden exact coordinates, and full reconciled grounding result surface vs honest Local GPS fallback."
+    },
+    {
+      "id": "rc3-thumbnail-and-warmup-polish",
+      "path": ".okf/requirements/rc3-thumbnail-and-warmup-polish.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "high",
+      "updated_at": "2026-12-16T23:08:00Z",
+      "summary": "0.1.0-rc3 UX & cold-start polish: dedicated top-right ?/⚙ header row with non-overlapping persistent 100.dp grayscale thumbnail, consent/online-gated GET /health Cloud Run pre-warm (--min-instances 0), and non-secret Secret Manager readiness check."
+    },
+    {
+      "id": "rc4-gold-honesty-and-opsec-hardening",
+      "path": ".okf/requirements/rc4-gold-honesty-and-opsec-hardening.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "critical",
+      "updated_at": "2026-12-17T00:50:00Z",
+      "summary": "0.1.0-rc4 Gold honesty & OPSEC hardening: unified lat/lon + what3words hidden default & auto-rehide, accuracy-gated what3words (<=10m / 10..25m / >25m) + drift hysteresis, geodesic OSMDroid uncertainty circle, masked FLAG_SECURE BYOK dialog, server-attested visual_frame_used & reconciliation_mode, and code-traced privacy evidence."
     }
   ],
   "notes": [

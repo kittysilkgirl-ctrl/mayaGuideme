@@ -8,6 +8,7 @@ import maya.domain.quota.QuotaChannel
 import maya.domain.quota.QuotaScope
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.NavigationTargetPoint
+import maya.domain.reconcile.ReconciliationMode
 import maya.domain.reconcile.SpatialQuotaErrorCode
 import maya.domain.reconcile.SpatialSnapshot
 import maya.domain.reconcile.What3WordsErrorReason
@@ -130,12 +131,61 @@ class SpatialReconcileDtosTest {
         assertEquals(-0.1276, domain.longitude, 1e-6)
         assertEquals("Trafalgar Square, London", domain.streetAddress)
         assertEquals("///filled.count.soap", domain.what3words)
+        assertFalse(domain.visualFrameUsed)
+        assertEquals(ReconciliationMode.GPS_AND_OSM_ONLY, domain.reconciliationMode)
         val quota = requireNotNull(domain.quotaStatus)
         assertFalse(quota.geminiExhausted)
         assertFalse(quota.what3wordsExhausted)
         assertNull(quota.exhaustedScope)
         assertNull(quota.what3wordsErrorReason)
         assertEquals(24, quota.resupplyWindowHours)
+    }
+
+    @Test
+    fun `deserializes visual_frame_used and reconciliation_mode and clamps RAW_GPS_FALLBACK invariants`() {
+        val visualJson = """
+            {
+              "reconciled_location": {"latitude": 51.7534, "longitude": -1.2540, "accuracy_m": 4.2},
+              "confidence_score": 0.93,
+              "fallback_to_raw_gps": false,
+              "comparable_waypoints": [],
+              "heading_to_destination_deg": null,
+              "distance_to_destination_m": null,
+              "street_address": "Catte Street",
+              "what3words": "///filled.count.soap",
+              "visual_frame_used": true,
+              "reconciliation_mode": "VISUAL_AND_OSM"
+            }
+        """.trimIndent()
+
+        val visualFix = parseSpatialReconcileResponseDto(visualJson).toDomain()
+        assertTrue(visualFix.visualFrameUsed)
+        assertEquals(ReconciliationMode.VISUAL_AND_OSM, visualFix.reconciliationMode)
+        assertEquals("Catte Street", visualFix.streetAddress)
+
+        val indoorFallbackJson = """
+            {
+              "reconciled_location": {"latitude": 51.7520, "longitude": -1.2577, "accuracy_m": 28.0},
+              "confidence_score": 0.25,
+              "fallback_to_raw_gps": true,
+              "comparable_waypoints": [],
+              "heading_to_destination_deg": null,
+              "distance_to_destination_m": null,
+              "street_address": "Invented Street",
+              "what3words": null,
+              "visual_frame_used": true,
+              "reconciliation_mode": "RAW_GPS_FALLBACK"
+            }
+        """.trimIndent()
+
+        val fallbackFix = parseSpatialReconcileResponseDto(indoorFallbackJson).toDomain()
+        assertEquals(LocationSource.RAW_GPS_FALLBACK, fallbackFix.locationSource)
+        assertFalse(fallbackFix.visualFrameUsed)
+        assertEquals(ReconciliationMode.RAW_GPS_FALLBACK, fallbackFix.reconciliationMode)
+        assertNull(fallbackFix.streetAddress)
+
+        val badModeJson = visualJson.replace("VISUAL_AND_OSM", "MADE_UP_MODE")
+        assertTrue(runCatching { parseSpatialReconcileResponseDto(badModeJson) }.isFailure)
     }
 
     @Test

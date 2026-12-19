@@ -16,14 +16,31 @@ QuotaErrorCodeLiteral = Literal[
     "TRANSIENT_RATE_BURST",
     "CONSENT_REQUIRED",
 ]
+ReconciliationModeLiteral = Literal[
+    "VISUAL_AND_OSM",
+    "GPS_AND_OSM_ONLY",
+    "RAW_GPS_FALLBACK",
+]
+SecretPresenceLiteral = Literal["PRESENT", "MISSING"]
 
 
 class HealthResponse(BaseModel):
-    """Health check response payload for GET /healthz."""
+    """Health check response payload for GET /health and GET /healthz."""
 
     model_config = ConfigDict(extra="forbid")
 
     status: str = "ok"
+
+
+class ReadinessResponse(BaseModel):
+    """Non-secret readiness summary for managed free-tier Secret Manager bindings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ready", "degraded"]
+    edge_free_tier_enabled: bool
+    gemini_free_tier_secret: SecretPresenceLiteral
+    what3words_free_tier_secret: SecretPresenceLiteral
 
 
 class GpsRaw(BaseModel):
@@ -186,4 +203,6 @@ class SpatialReconcileResponse(BaseModel):
         ge=0.0,
         allow_inf_nan=False,
     )
+    visual_frame_used: bool = False
+    reconciliation_mode: ReconciliationModeLiteral = "RAW_GPS_FALLBACK"
     quota_status: QuotaStatusDto = Field(default_factory=QuotaStatusDto)

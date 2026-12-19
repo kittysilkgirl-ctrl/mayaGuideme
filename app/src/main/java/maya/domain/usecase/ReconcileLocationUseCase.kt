@@ -25,6 +25,7 @@ import maya.domain.reconcile.ComparableWaypoint
 import maya.domain.reconcile.LocationSource
 import maya.domain.reconcile.NavigationTargetPoint
 import maya.domain.reconcile.ReconciledFix
+import maya.domain.reconcile.ReconciliationMode
 import maya.domain.reconcile.SpatialQuotaErrorCarrier
 import maya.domain.reconcile.SpatialQuotaErrorCode
 import maya.domain.reconcile.SpatialReconciliationRepository
@@ -90,6 +91,17 @@ class ReconcileLocationUseCase(
     private val what3WordsResolver: What3WordsResolver = options.what3WordsResolver
     private val clockEpochMs: () -> Long = options.clockEpochMs ?: options.quotaClock::nowEpochMs
     val diagnosticsLogger: GuidanceDiagnosticsLogger = options.diagnosticsLogger
+
+    /**
+     * Silently pre-warms `maya-spatial-edge` (`GET /health`) only when user consent is granted
+     * and an active network connection is available.
+     */
+    suspend fun warmUp(consentGranted: Boolean): Boolean =
+        if (!consentGranted || !networkProvider.isOnline()) {
+            false
+        } else {
+            repository.warmUp()
+        }
 
     /**
      * Executes spatial reconciliation behind the mandatory consent gate.
@@ -216,8 +228,15 @@ class ReconcileLocationUseCase(
             applyDeadReckoning(remoteFix, snapshot, input.latestMotionProvider())
         }
         val dedupedWaypoints = WaypointDeduplicator.deduplicate(postDrFix.comparableWaypoints)
-        val hasImage = !snapshot.image768HighpassBase64.isNullOrBlank()
-        val frameSubmitted = hasImage && postDrFix.locationSource == LocationSource.HOSTED_RECONCILED
+        val isHosted = postDrFix.locationSource == LocationSource.HOSTED_RECONCILED
+        val attestedVisual = isHosted &&
+            remoteFix.visualFrameUsed &&
+            remoteFix.reconciliationMode == ReconciliationMode.VISUAL_AND_OSM
+        val effectiveMode = when {
+            !isHosted -> ReconciliationMode.RAW_GPS_FALLBACK
+            attestedVisual -> ReconciliationMode.VISUAL_AND_OSM
+            else -> ReconciliationMode.GPS_AND_OSM_ONLY
+        }
         val resolvedWords = when {
             !remoteFix.what3words.isNullOrBlank() -> remoteFix.what3words
             remoteFix.quotaStatus != null -> null
@@ -225,10 +244,12 @@ class ReconcileLocationUseCase(
         }
         return postDrFix.copy(
             comparableWaypoints = dedupedWaypoints,
-            streetAddress = remoteFix.streetAddress,
+            streetAddress = if (isHosted) remoteFix.streetAddress else null,
             what3words = resolvedWords,
             quotaStatus = remoteFix.quotaStatus,
-            visualFrameSubmitted = frameSubmitted
+            visualFrameSubmitted = attestedVisual,
+            visualFrameUsed = attestedVisual,
+            reconciliationMode = effectiveMode
         )
     }
 

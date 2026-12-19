@@ -16,6 +16,7 @@ from app.clients.what3words_client import What3WordsClient
 from app.config import Settings, get_settings
 from app.schemas import (
     HealthResponse,
+    ReadinessResponse,
     SpatialReconcileQuotaErrorDto,
     SpatialReconcileRequest,
     SpatialReconcileResponse,
@@ -35,6 +36,8 @@ class StructuredJsonFormatter(logging.Formatter):
         "latency_ms",
         "correlation_id",
         "has_photo",
+        "visual_frame_used",
+        "reconciliation_mode",
         "waypoint_count",
         "fallback_to_raw_gps",
         "gemini_scope",
@@ -246,6 +249,20 @@ def create_app() -> FastAPI:
     async def healthz() -> HealthResponse:
         return HealthResponse(status="ok")
 
+    @application.get("/health/readiness", response_model=ReadinessResponse)
+    async def readiness(
+        settings: Settings = Depends(get_settings),
+    ) -> ReadinessResponse:
+        gemini_present = bool(settings.GEMINI_FREE_TIER_API_KEY.strip())
+        w3w_present = bool(settings.WHAT3WORDS_FREE_TIER_API_KEY.strip())
+        all_ready = settings.EDGE_FREE_TIER_ENABLED and gemini_present and w3w_present
+        return ReadinessResponse(
+            status="ready" if all_ready else "degraded",
+            edge_free_tier_enabled=settings.EDGE_FREE_TIER_ENABLED,
+            gemini_free_tier_secret="PRESENT" if gemini_present else "MISSING",
+            what3words_free_tier_secret="PRESENT" if w3w_present else "MISSING",
+        )
+
     @application.post(
         "/v1/spatial/reconcile",
         response_model=SpatialReconcileResponse,
@@ -282,6 +299,8 @@ def create_app() -> FastAPI:
                 "event": "spatial_reconciled",
                 "correlation_id": correlation_id,
                 "has_photo": has_photo,
+                "visual_frame_used": response.visual_frame_used,
+                "reconciliation_mode": response.reconciliation_mode,
                 "waypoint_count": len(response.comparable_waypoints),
                 "fallback_to_raw_gps": response.fallback_to_raw_gps,
                 "gemini_scope": "USER_BYOK" if user_gemini else "SHARED_FREE_TIER",
