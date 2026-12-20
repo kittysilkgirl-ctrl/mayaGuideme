@@ -16,6 +16,7 @@ import maya.domain.reconcile.What3WordsDisplayDecision
 import maya.domain.reconcile.What3WordsFixCandidate
 import maya.domain.reconcile.What3WordsHysteresisPolicy
 import maya.domain.reconcile.What3WordsPrecisionPolicy
+import maya.domain.sendme.MayaSendMeComposerUiState
 
 private const val PERCENT_MULTIPLIER = 100f
 private const val MAX_PERCENT = 100
@@ -81,7 +82,7 @@ data class GuidanceUiState(
     val consentGranted: Boolean = false,
     val hasGeminiByok: Boolean = false,
     val hasWhat3wordsByok: Boolean = false,
-    val showExactCoordinates: Boolean = false,
+    val showExactCoordinates: Boolean = true,
     val hasCameraPermission: Boolean = false,
     val hasLocationPermission: Boolean = false,
     val isPermissionPromptInFlight: Boolean = false,
@@ -108,7 +109,8 @@ data class GuidanceUiState(
     val isOffline: Boolean = false,
     val errorDialogMessage: String? = null,
     val quotaDialogUrl: String? = null,
-    val quotaReasonDetail: String? = null
+    val quotaReasonDetail: String? = null,
+    val mayaSendMeState: MayaSendMeComposerUiState? = null
 ) {
     /**
      * True when both Camera and Location runtime permissions are granted for full visual capture.
@@ -151,8 +153,8 @@ data class GuidanceUiState(
         }
 
     /**
-     * Exact formatted latitude/longitude string when the user has explicitly opted in
-     * (`showExactCoordinates == true`); `null` by default to protect user OPSEC.
+     * Exact formatted latitude/longitude string when [showExactCoordinates] is `true` (default
+     * per `DEC-007` / `DEC-008`, `maya-send-me.yaml` Scenario 3); `null` when manually hidden.
      */
     val visibleExactCoordinates: String?
         get() = if (showExactCoordinates) {
@@ -197,9 +199,10 @@ data class GuidanceUiState(
         }
 
     /**
-     * Secondary readout slot: strictly `null` by default when [showExactCoordinates] is `false`
-     * so BOTH raw `lat/lon` and `what3words` stay hidden together until explicitly revealed.
-     * When revealed, displays the accuracy-gated [what3wordsDisplayDecision] or [visibleExactCoordinates].
+     * Secondary readout slot: `null` when the user has manually toggled [showExactCoordinates]
+     * to `false` so BOTH raw `lat/lon` and `what3words` stay hidden together.
+     * Defaults to visible (`DEC-007` / `DEC-008`), showing accuracy-gated
+     * [what3wordsDisplayDecision] or [visibleExactCoordinates].
      */
     val secondaryLocationReadout: String?
         get() {

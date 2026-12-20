@@ -119,9 +119,9 @@ class SettingsManualEndpointOverrideTest {
             assertNull(firstReq.header("X-What3Words-Api-Key"))
             assertEquals("true", firstReq.header("X-Consent-Granted"))
             assertNotNull(firstReq.header("X-Maya-Install-Id"))
-            assertNull(outOfBoxState.secondaryLocationReadout)
+            assertEquals("///filled.count.soap", outOfBoxState.secondaryLocationReadout)
             guidanceVm.toggleExactCoordinates()
-            assertEquals("///filled.count.soap", guidanceVm.uiState.value.secondaryLocationReadout)
+            assertNull(guidanceVm.uiState.value.secondaryLocationReadout)
             val tiles = outOfBoxState.methodologyTilesAt().associate { it.id to it.health }
             assertEquals(MethodologyHealth.ACTIVE, tiles[MethodologyTileId.OSM])
             assertEquals(MethodologyHealth.ACTIVE, tiles[MethodologyTileId.W3W])

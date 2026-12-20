@@ -62,8 +62,8 @@ class Rc4GoldHonestyAndOpsecHardeningTest {
     }
 
     @Test
-    fun `versionName is 0_1_0-rc4 and ByokDialogCopy exposes zero plaintext Show reveal copy`() {
-        assertEquals("0.1.0-rc4", BuildConfig.VERSION_NAME)
+    fun `versionName is 0_1_0 and ByokDialogCopy exposes zero plaintext Show reveal copy`() {
+        assertEquals("0.1.0", BuildConfig.VERSION_NAME)
         assertEquals("Saved (masked) — leave blank to keep", ByokDialogCopy.SAVED_MASKED_STATUS)
         assertEquals("Clear", ByokDialogCopy.CLEAR_KEY_LABEL)
         val combinedCopy = listOf(
@@ -78,77 +78,88 @@ class Rc4GoldHonestyAndOpsecHardeningTest {
     }
 
     /**
-     * Scenario 1 (`honest-location-text-privacy-toggle-and-auto-rehide`).
+     * Scenario 1 updated by `DEC-007` / `DEC-008` (`maya-send-me.yaml` Scenario 3):
+     * exact location text defaults to visible and manual toggle hides BOTH `lat/lon` and `what3words`.
      */
     @Test
-    fun `Scenario 1 default hidden state hides both lat lon and what3words and auto-rehides on fresh actions`() =
+    fun `Scenario 1 manual toggle hides both lat lon and what3words together`() =
         runBlocking {
             val store = InMemorySecurePreferencesStore(initialConsentGranted = true)
-            val vm = createRc4Vm(
-                store = store,
-                onReconcile = {
-                    Result.success(
-                        ReconciledFix(
-                            latitude = 51.75340,
-                            longitude = -1.25400,
-                            accuracyMeters = 4.2f,
-                            confidenceScore = 0.92f,
-                            locationSource = LocationSource.HOSTED_RECONCILED,
-                            streetAddress = "Catte Street, Oxford",
-                            what3words = "///filled.count.soap",
-                            visualFrameUsed = false,
-                            reconciliationMode = ReconciliationMode.GPS_AND_OSM_ONLY
-                        )
-                    )
-                }
-            )
+            val vm = createRc4Vm(store = store, onReconcile = ::outdoorReconciledResult)
             vm.onPermissionsUpdated(hasCameraPermission = true, hasLocationPermission = true, false)
             vm.dismissCameraFrame()
 
             // When: Find Me resolves both lat/lon and ///filled.count.soap
             vm.onFindMeClick()
-            val hiddenState = vm.uiState.value
+            val defaultVisible = vm.uiState.value
 
-            // Then: BOTH raw coordinates AND what3words are hidden by default
-            assertFalse(hiddenState.showExactCoordinates)
-            assertNull(hiddenState.visibleExactCoordinates)
-            assertNull(hiddenState.secondaryLocationReadout)
-            assertEquals("Show exact location text", hiddenState.exactCoordinatesToggleLabel)
-            assertEquals("Catte Street, Oxford", hiddenState.visibleStreetAddress)
+            // Then: BOTH raw coordinates AND what3words are visible by default (DEC-008)
+            assertTrue(defaultVisible.showExactCoordinates)
+            assertEquals("Hide exact location text", defaultVisible.exactCoordinatesToggleLabel)
+            assertEquals("51.75340, -1.25400", defaultVisible.visibleExactCoordinates)
+            assertEquals("///filled.count.soap", defaultVisible.secondaryLocationReadout)
+            assertEquals("Catte Street, Oxford", defaultVisible.visibleStreetAddress)
 
-            // When: user deliberately reveals exact location text
+            // When: user manually hides exact location text
             vm.toggleExactCoordinates()
-            val revealed = vm.uiState.value
-            assertTrue(revealed.showExactCoordinates)
-            assertEquals("Hide exact location text", revealed.exactCoordinatesToggleLabel)
-            assertEquals("51.75340, -1.25400", revealed.visibleExactCoordinates)
-            assertEquals("///filled.count.soap", revealed.secondaryLocationReadout)
-
-            // Auto-rehide trigger (a): opening camera frame
-            vm.openCameraFrame()
-            assertFalse(vm.uiState.value.showExactCoordinates)
-            assertNull(vm.uiState.value.visibleExactCoordinates)
-            assertNull(vm.uiState.value.secondaryLocationReadout)
-            assertFalse(store.showExactCoordinatesFlow.first())
-
-            // Auto-rehide trigger (b): starting a fresh Find Me anchor
-            vm.dismissCameraFrame()
-            vm.toggleExactCoordinates()
-            assertTrue(vm.uiState.value.showExactCoordinates)
-            vm.onFindMeClick()
-            assertFalse(vm.uiState.value.showExactCoordinates)
-            assertNull(vm.uiState.value.secondaryLocationReadout)
-            assertFalse(store.showExactCoordinatesFlow.first())
-
-            // Auto-rehide trigger (c): leaving foreground session (MainActivity.onStop)
-            vm.toggleExactCoordinates()
-            assertTrue(vm.uiState.value.showExactCoordinates)
-            vm.onForegroundSessionStopped()
-            assertFalse(vm.uiState.value.showExactCoordinates)
-            assertNull(vm.uiState.value.visibleExactCoordinates)
-            assertNull(vm.uiState.value.secondaryLocationReadout)
+            val hidden = vm.uiState.value
+            assertFalse(hidden.showExactCoordinates)
+            assertNull(hidden.visibleExactCoordinates)
+            assertNull(hidden.secondaryLocationReadout)
+            assertEquals("Show exact location text", hidden.exactCoordinatesToggleLabel)
             assertFalse(store.showExactCoordinatesFlow.first())
         }
+
+    /**
+     * `maya-send-me.yaml` Scenario 3 (`default-visible-exact-coordinates-without-auto-rehide`).
+     */
+    @Test
+    fun `maya-send-me Scenario 3 showExactCoordinates stays true across captures and foreground exit`() =
+        runBlocking {
+            val store = InMemorySecurePreferencesStore(initialConsentGranted = true)
+            val vm = createRc4Vm(store = store, onReconcile = ::outdoorReconciledResult)
+            vm.onPermissionsUpdated(hasCameraPermission = true, hasLocationPermission = true, false)
+            vm.dismissCameraFrame()
+
+            // Default true on fresh install
+            assertTrue(vm.uiState.value.showExactCoordinates)
+            assertTrue(store.showExactCoordinatesFlow.first())
+
+            // Stays true across Find Me, openCameraFrame, onTakePicture, and foreground exit
+            vm.onFindMeClick()
+            assertTrue(vm.uiState.value.showExactCoordinates)
+            vm.openCameraFrame()
+            assertTrue(vm.uiState.value.showExactCoordinates)
+            vm.onTakePicture()
+            assertTrue(vm.uiState.value.showExactCoordinates)
+            vm.onForegroundSessionStopped()
+            assertTrue(vm.uiState.value.showExactCoordinates)
+            assertTrue(store.showExactCoordinatesFlow.first())
+
+            // Manual toggle still hides and re-enables exact location text cleanly
+            vm.toggleExactCoordinates()
+            assertFalse(vm.uiState.value.showExactCoordinates)
+            assertFalse(store.showExactCoordinatesFlow.first())
+            vm.toggleExactCoordinates()
+            assertTrue(vm.uiState.value.showExactCoordinates)
+            assertTrue(store.showExactCoordinatesFlow.first())
+        }
+
+    private fun outdoorReconciledResult(
+        @Suppress("UNUSED_PARAMETER") snapshot: maya.domain.reconcile.SpatialSnapshot
+    ): Result<ReconciledFix> = Result.success(
+        ReconciledFix(
+            latitude = 51.75340,
+            longitude = -1.25400,
+            accuracyMeters = 4.2f,
+            confidenceScore = 0.92f,
+            locationSource = LocationSource.HOSTED_RECONCILED,
+            streetAddress = "Catte Street, Oxford",
+            what3words = "///filled.count.soap",
+            visualFrameUsed = false,
+            reconciliationMode = ReconciliationMode.GPS_AND_OSM_ONLY
+        )
+    )
 
     /**
      * Scenario 2 (`accuracy-gated-what3words-precision-and-drift-hysteresis`).

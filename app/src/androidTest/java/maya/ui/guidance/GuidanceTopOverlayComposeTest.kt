@@ -53,15 +53,18 @@ class GuidanceTopOverlayComposeTest {
                 ) {
                     GuidanceTopOverlay(
                         uiState = state,
-                        onToggleExactCoordinates = {},
-                        onOpenAboutSheet = {},
-                        onOpenByokSettings = {},
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         }
 
+        val smsNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.MAYA_SEND_ME_SMS_BUTTON)
+            .assertIsDisplayed()
+        val emailNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.MAYA_SEND_ME_EMAIL_BUTTON)
+            .assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("MayaSendMe via SMS").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("MayaSendMe via Email").assertIsDisplayed()
         val aboutNode = composeRule.onNodeWithContentDescription("About Maya Guide Me")
             .assertIsDisplayed()
         val settingsNode = composeRule.onNodeWithContentDescription("Personal API Keys (Optional)")
@@ -75,6 +78,8 @@ class GuidanceTopOverlayComposeTest {
         val readoutNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.LOCATION_READOUT_CARD)
             .assertIsDisplayed()
 
+        val smsBounds = smsNode.fetchSemanticsNode().boundsInRoot
+        val emailBounds = emailNode.fetchSemanticsNode().boundsInRoot
         val aboutBounds = aboutNode.fetchSemanticsNode().boundsInRoot
         val settingsBounds = settingsNode.fetchSemanticsNode().boundsInRoot
         val stripBounds = stripNode.fetchSemanticsNode().boundsInRoot
@@ -87,10 +92,16 @@ class GuidanceTopOverlayComposeTest {
         assertTrue(abs(thumbBounds.width - expected100Px) <= sizeTolerancePx)
         assertTrue(abs(thumbBounds.height - expected100Px) <= sizeTolerancePx)
 
-        // Thumbnail sits strictly below both '?' and '⚙' buttons with zero overlap
-        assertTrue(thumbBounds.top >= maxOf(aboutBounds.bottom, settingsBounds.bottom))
-        assertFalse(hasInteriorOverlap(thumbBounds, aboutBounds))
-        assertFalse(hasInteriorOverlap(thumbBounds, settingsBounds))
+        // All 4 top-right buttons sit strictly right of MethodologyStatusStrip with zero overlap
+        val buttonBoundsList = listOf(smsBounds, emailBounds, aboutBounds, settingsBounds)
+        for (buttonBounds in buttonBoundsList) {
+            assertFalse(hasInteriorOverlap(stripBounds, buttonBounds))
+            assertFalse(hasInteriorOverlap(thumbBounds, buttonBounds))
+        }
+
+        // Thumbnail sits strictly below all 4 top-right buttons with zero overlap
+        val lowestButtonBottom = buttonBoundsList.maxOf { it.bottom }
+        assertTrue(thumbBounds.top >= lowestButtonBottom)
         assertFalse(hasInteriorOverlap(thumbBounds, stripBounds))
         assertFalse(hasInteriorOverlap(thumbBounds, readoutBounds))
 
@@ -112,9 +123,6 @@ class GuidanceTopOverlayComposeTest {
                 ) {
                     GuidanceTopOverlay(
                         uiState = fallbackState,
-                        onToggleExactCoordinates = {},
-                        onOpenAboutSheet = {},
-                        onOpenByokSettings = {},
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

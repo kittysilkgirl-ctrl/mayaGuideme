@@ -18,12 +18,15 @@ class ColdStartCacheSweeperTest {
     val tempFolder = TemporaryFolder()
 
     @Test
-    fun `sweeps ephemeral directory and legacy temp photos while preserving osmdroid cache`() {
+    fun `sweeps ephemeral directory maya_send_me and legacy temp photos while preserving osmdroid cache`() {
         // Given
         var swept = false
         val cacheDir = tempFolder.root
         val ephemeralDir = File(cacheDir, ColdStartCacheSweeper.EPHEMERAL_CAPTURES_DIR).apply { mkdirs() }
         val nestedPhoto = File(ephemeralDir, "rear_capture.jpg").apply { writeText("photo") }
+        val sendMeDir = File(cacheDir, ColdStartCacheSweeper.MAYA_SEND_ME_DIR).apply { mkdirs() }
+        val sendMeMap = File(sendMeDir, "maya_map_100.jpg").apply { writeText("bw-map") }
+        val sendMeFront = File(sendMeDir, "maya_front_100.jpg").apply { writeText("bw-front") }
         val legacyPanic = File(cacheDir, "panic_front_123.jpg").apply { writeText("panic") }
         val legacyCapture = File(cacheDir, "maya_capture_456.jpg").apply { writeText("capture") }
         val osmTileDir = File(cacheDir, "osmdroid/tiles").apply { mkdirs() }
@@ -39,8 +42,10 @@ class ColdStartCacheSweeperTest {
         val result = sweeper.sweepColdStartCache()
 
         // Then
-        assertEquals(CacheSweepResult.Success(deletedCount = 3), result)
+        assertEquals(CacheSweepResult.Success(deletedCount = 5), result)
         assertFalse(nestedPhoto.exists())
+        assertFalse(sendMeMap.exists())
+        assertFalse(sendMeFront.exists())
         assertFalse(legacyPanic.exists())
         assertFalse(legacyCapture.exists())
         assertTrue(osmTile.exists())

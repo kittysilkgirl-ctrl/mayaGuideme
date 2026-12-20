@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -11,11 +12,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
+import maya.data.sendme.OsmDroidMapSnapshotter
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
+
+/**
+ * Optional [OsmDroidMapSnapshotter] hook provided by `MainActivity` so `MayaSendMe` can snapshot
+ * the live [MapView] on the main thread without coupling stateless Compose tests to Android bindings.
+ */
+val LocalOsmDroidMapSnapshotter = staticCompositionLocalOf<OsmDroidMapSnapshotter?> { null }
 
 private const val NEUTRAL_INITIAL_ZOOM = 3.0
 private const val STREET_LEVEL_ZOOM = 17.0
@@ -79,9 +87,11 @@ fun OsmDroidMapHost(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val mapSnapshotter = LocalOsmDroidMapSnapshotter.current
     val mapHolder = remember(context) { createOsmMapHolder(context) }
 
-    DisposableEffect(lifecycleOwner, mapHolder) {
+    DisposableEffect(lifecycleOwner, mapHolder, mapSnapshotter) {
+        mapSnapshotter?.attachMapView(mapHolder.mapView)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> mapHolder.mapView.onResume()
@@ -91,6 +101,7 @@ fun OsmDroidMapHost(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            mapSnapshotter?.detachMapView(mapHolder.mapView)
             lifecycleOwner.lifecycle.removeObserver(observer)
             mapHolder.mapView.onDetach()
         }

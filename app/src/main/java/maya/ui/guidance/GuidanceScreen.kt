@@ -13,17 +13,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,9 +36,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mayaguideme.service.camera.CameraCaptureService
+import maya.domain.sendme.MayaSendMeChannel
 
 private val THUMBNAIL_SIZE = 100.dp
-private val TOP_ACTION_BUTTON_SIZE = 48.dp
 private val INLINE_SPINNER_SIZE = 14.dp
 private val INLINE_SPINNER_STROKE = 2.dp
 private const val TOP_WAYPOINT_SUMMARY_LIMIT = 3
@@ -71,9 +68,22 @@ object GuidanceScreenCopy {
 object GuidanceTopOverlayTags {
     const val HEADER_ROW = "guidance_top_header_row"
     const val METHODOLOGY_STRIP = "guidance_methodology_strip"
+    const val MAYA_SEND_ME_SMS_BUTTON = "maya_send_me_sms_button"
+    const val MAYA_SEND_ME_EMAIL_BUTTON = "maya_send_me_email_button"
     const val CAPTURED_THUMBNAIL = "captured_grayscale_thumbnail"
     const val LOCATION_READOUT_CARD = "guidance_location_readout_card"
 }
+
+/**
+ * Action bundle for [GuidanceTopOverlay] keeping composable parameter arity compact.
+ */
+data class GuidanceTopOverlayActions(
+    val onMayaSendMeSms: () -> Unit = {},
+    val onMayaSendMeEmail: () -> Unit = {},
+    val onToggleExactCoordinates: () -> Unit = {},
+    val onOpenAboutSheet: () -> Unit = {},
+    val onOpenByokSettings: () -> Unit = {}
+)
 
 /**
  * Callback bundle keeping [GuidanceScreen] parameter count clean and strictly stateless.
@@ -91,16 +101,23 @@ data class GuidanceScreenCallbacks(
     val onQuotaWarningOpenSettings: () -> Unit = {},
     val onToggleExactCoordinates: () -> Unit = {},
     val onOpenAboutSheet: () -> Unit = {},
-    val onDismissAboutSheet: () -> Unit = {}
+    val onDismissAboutSheet: () -> Unit = {},
+    val onMayaSendMeSmsClick: () -> Unit = {},
+    val onMayaSendMeEmailClick: () -> Unit = {},
+    val onMayaSendMeRecipientChanged: (String) -> Unit = {},
+    val onMayaSendMePickContact: (MayaSendMeChannel) -> Unit = {},
+    val onMayaSendMeMessageChanged: (String) -> Unit = {},
+    val onMayaSendMeSend: () -> Unit = {},
+    val onMayaSendMeDismiss: () -> Unit = {}
 )
 
 /**
  * Stateless spatial guidance screen for Maya Guide Me rendering strictly from [GuidanceUiState].
  *
  * Hosts the neutral OSMDroid `6.1.20` map with Canvas `'X'` marker (`#E91E63`) and deduplicated
- * waypoint pins (`#F48FB1`), `3mm` methodology status strip, full reconciled spatial grounding
- * card (accuracy radius, confidence, OSM landmark match, plain-English grounding sentence) with
- * default-hidden coordinates, honest Local GPS fallback status, live CameraX capture frame,
+ * waypoint pins (`#F48FB1`), `3mm` methodology status strip, compact top-right `MayaSendMe`
+ * (`SMS` and `Email`) triggers alongside `?` and `⚙`, full reconciled spatial grounding card with
+ * default-visible location text, honest Local GPS fallback status, live CameraX capture frame,
  * `100.dp x 100.dp` grayscale thumbnail, compass heading pill, and permanently mounted bottom CTAs.
  */
 @Composable
@@ -110,6 +127,16 @@ fun GuidanceScreen(
     callbacks: GuidanceScreenCallbacks,
     modifier: Modifier = Modifier
 ) {
+    val topActions = remember(callbacks) {
+        GuidanceTopOverlayActions(
+            onMayaSendMeSms = callbacks.onMayaSendMeSmsClick,
+            onMayaSendMeEmail = callbacks.onMayaSendMeEmailClick,
+            onToggleExactCoordinates = callbacks.onToggleExactCoordinates,
+            onOpenAboutSheet = callbacks.onOpenAboutSheet,
+            onOpenByokSettings = callbacks.onOpenByokSettings
+        )
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         OsmDroidMapHost(
             uiState = uiState,
@@ -118,9 +145,7 @@ fun GuidanceScreen(
 
         GuidanceTopOverlay(
             uiState = uiState,
-            onToggleExactCoordinates = callbacks.onToggleExactCoordinates,
-            onOpenAboutSheet = callbacks.onOpenAboutSheet,
-            onOpenByokSettings = callbacks.onOpenByokSettings,
+            actions = topActions,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -162,6 +187,19 @@ private fun GuidanceModalOverlays(
         )
     }
 
+    uiState.mayaSendMeState?.let { composerState ->
+        MayaSendMeComposerDialog(
+            state = composerState,
+            callbacks = MayaSendMeComposerCallbacks(
+                onRecipientChanged = callbacks.onMayaSendMeRecipientChanged,
+                onPickContactClick = callbacks.onMayaSendMePickContact,
+                onMessageChanged = callbacks.onMayaSendMeMessageChanged,
+                onSendClick = callbacks.onMayaSendMeSend,
+                onDismiss = callbacks.onMayaSendMeDismiss
+            )
+        )
+    }
+
     if (uiState.isAboutSheetVisible) {
         MayaAboutBottomSheet(onDismiss = callbacks.onDismissAboutSheet)
     }
@@ -192,18 +230,16 @@ private fun GuidanceModalOverlays(
 }
 
 /**
- * Top overlay hosting a dedicated top-right header row (`3mm` methodology strip + `?` Help + `⚙`
- * Settings buttons), the persistent `100.dp x 100.dp` grayscale capture thumbnail cleanly right-aligned
- * below that button row with zero overlap, and the full-width spatial grounding readout card below
- * without `~112.dp` horizontal squeeze (`rc3-thumbnail-and-warmup-polish` Scenario 1).
+ * Top overlay hosting a dedicated top-right header row (`3mm` methodology strip + compact `SMS`,
+ * `Email`, `?` Help, and `⚙` Settings buttons), the persistent `100.dp x 100.dp` grayscale capture
+ * thumbnail cleanly right-aligned below that button row with zero overlap, and the full-width
+ * spatial grounding readout card below (`rc3-thumbnail-and-warmup-polish` + `maya-send-me`).
  */
 @Composable
 internal fun GuidanceTopOverlay(
     uiState: GuidanceUiState,
-    onToggleExactCoordinates: () -> Unit,
-    onOpenAboutSheet: () -> Unit,
-    onOpenByokSettings: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actions: GuidanceTopOverlayActions = GuidanceTopOverlayActions()
 ) {
     val waypointSummary = remember(uiState.isHostedReconciled, uiState.comparableWaypoints) {
         if (!uiState.isHostedReconciled) {
@@ -217,6 +253,7 @@ internal fun GuidanceTopOverlay(
     }
     val isLoadingFix = uiState.isReconciling || uiState.isResolving
     val showReadoutCard = uiState.resolvedLocation != null
+    val isShareEnabled = uiState.consentGranted && uiState.mayaSendMeState?.isCapturing != true
 
     Column(
         modifier = modifier,
@@ -224,9 +261,9 @@ internal fun GuidanceTopOverlay(
     ) {
         GuidanceTopHeaderRow(
             tiles = uiState.methodologyTiles,
-            isFindMeEnabled = uiState.isFindMeEnabled,
-            onOpenAboutSheet = onOpenAboutSheet,
-            onOpenByokSettings = onOpenByokSettings
+            isShareEnabled = isShareEnabled,
+            isSettingsEnabled = uiState.isFindMeEnabled,
+            actions = actions
         )
 
         uiState.capturedThumbnail?.let { thumbnail ->
@@ -242,7 +279,7 @@ internal fun GuidanceTopOverlay(
             LocationReadoutCard(
                 uiState = uiState,
                 waypointSummary = waypointSummary,
-                onToggleExactCoordinates = onToggleExactCoordinates,
+                onToggleExactCoordinates = actions.onToggleExactCoordinates,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(GuidanceTopOverlayTags.LOCATION_READOUT_CARD)
@@ -267,9 +304,9 @@ internal fun GuidanceTopOverlay(
 @Composable
 private fun GuidanceTopHeaderRow(
     tiles: List<MethodologyTileState>,
-    isFindMeEnabled: Boolean,
-    onOpenAboutSheet: () -> Unit,
-    onOpenByokSettings: () -> Unit
+    isShareEnabled: Boolean,
+    isSettingsEnabled: Boolean,
+    actions: GuidanceTopOverlayActions
 ) {
     Row(
         modifier = Modifier
@@ -280,36 +317,17 @@ private fun GuidanceTopHeaderRow(
     ) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp)
+                .weight(1f, fill = false)
+                .padding(end = 6.dp)
                 .testTag(GuidanceTopOverlayTags.METHODOLOGY_STRIP)
         ) {
             MethodologyStatusStrip(tiles = tiles)
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilledTonalIconButton(
-                onClick = onOpenAboutSheet,
-                modifier = Modifier.size(TOP_ACTION_BUTTON_SIZE)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
-                    contentDescription = "About Maya Guide Me"
-                )
-            }
-            FilledTonalIconButton(
-                onClick = onOpenByokSettings,
-                enabled = isFindMeEnabled,
-                modifier = Modifier.size(TOP_ACTION_BUTTON_SIZE)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Personal API Keys (Optional)"
-                )
-            }
-        }
+        MayaSendMeTopActionButtons(
+            isShareEnabled = isShareEnabled,
+            isSettingsEnabled = isSettingsEnabled,
+            actions = actions
+        )
     }
 }
 

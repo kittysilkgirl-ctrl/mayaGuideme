@@ -26,11 +26,12 @@ interface SecurePreferencesStore {
     val what3wordsApiKeyFlow: Flow<String?>
 
     /**
-     * Privacy-first coordinate visibility flag (`show_exact_coordinates`). Defaults to `false`
-     * so raw latitude/longitude coordinates are hidden by default.
+     * Exact location text visibility flag (`show_exact_coordinates`). Defaults to `true` per
+     * `DEC-007` / `DEC-008` (`maya-send-me.yaml` Scenario 3) so coordinates remain visible until
+     * the user manually hides them.
      */
     val showExactCoordinatesFlow: Flow<Boolean>
-        get() = flowOf(false)
+        get() = flowOf(true)
 
     suspend fun setConsentGranted(granted: Boolean)
 
@@ -60,7 +61,7 @@ class InMemorySecurePreferencesStore(
     initialGeminiApiKey: String? = null,
     initialWhat3wordsApiKey: String? = null,
     initialInstallId: String? = null,
-    initialShowExactCoordinates: Boolean = false
+    initialShowExactCoordinates: Boolean = true
 ) : SecurePreferencesStore {
 
     private val mutex = Mutex()
@@ -139,7 +140,7 @@ class InMemorySecurePreferencesStore(
             _consentGranted.value = false
             _geminiApiKey.value = null
             _what3wordsApiKey.value = null
-            _showExactCoordinates.value = false
+            _showExactCoordinates.value = true
             installId = null
             latches[QuotaChannel.GEMINI_SPATIAL] = QuotaWarningLatch(channel = QuotaChannel.GEMINI_SPATIAL)
             latches[QuotaChannel.WHAT3WORDS] = QuotaWarningLatch(channel = QuotaChannel.WHAT3WORDS)

@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -51,7 +52,11 @@ import maya.data.logging.LogcatGuidanceDiagnosticsLogger
 import maya.data.reconcile.SpatialEdgeApiService
 import maya.data.reconcile.SpatialEdgeEndpointConfig
 import maya.data.reconcile.SpatialReconciliationRepositoryImpl
+import maya.data.sendme.AndroidMayaSendMeShareGateway
+import maya.data.sendme.CameraXFrontSnapshotGateway
+import maya.data.sendme.OsmDroidMapSnapshotter
 import maya.domain.cache.ColdStartCacheSweeper
+import maya.domain.sendme.MayaSendMeChannel
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
@@ -59,12 +64,20 @@ import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
 import maya.ui.guidance.GuidanceViewModel
+import maya.ui.guidance.LocalOsmDroidMapSnapshotter
+import maya.ui.guidance.MayaSendMeGateways
 import maya.ui.guidance.dismissAboutSheet
 import maya.ui.guidance.dismissQuotaDialog
 import maya.ui.guidance.onForegroundSessionStarted
-import maya.ui.guidance.onForegroundSessionStopped
+import maya.ui.guidance.onMayaSendMeClick
+import maya.ui.guidance.onMayaSendMeContactPicked
+import maya.ui.guidance.onMayaSendMeDismiss
+import maya.ui.guidance.onMayaSendMeMessageChanged
+import maya.ui.guidance.onMayaSendMeRecipientChanged
+import maya.ui.guidance.onMayaSendMeSend
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
+import maya.ui.guidance.rememberMayaSendMeContactPickerLauncher
 import maya.ui.guidance.toggleExactCoordinates
 import maya.ui.onboarding.ByokApiKeysDialog
 import maya.ui.onboarding.OnboardingStep
@@ -79,7 +92,7 @@ import maya.ui.theme.MayaTheme
  * light OSMDroid map, executes cold-start temporary cache cleanup once per process, applies
  * [MayaTheme], enforces the calm sequential [OnboardingStep] state machine (`ConsentRequired ->
  * PermissionRequest -> Ready`) via [OnboardingViewModel], and wires hosted `maya-spatial-edge`
- * reconciliation alongside local sensor providers.
+ * reconciliation alongside local sensor providers and zero-permission `MayaSendMe` sharing.
  */
 class MainActivity : ComponentActivity() {
 
@@ -89,6 +102,18 @@ class MainActivity : ComponentActivity() {
 
     private val cameraCaptureService: CameraCaptureService by lazy {
         CameraCaptureService(applicationContext)
+    }
+
+    private val mapSnapshotter: OsmDroidMapSnapshotter by lazy {
+        OsmDroidMapSnapshotter()
+    }
+
+    private val frontCameraGateway: CameraXFrontSnapshotGateway by lazy {
+        CameraXFrontSnapshotGateway(cameraCaptureService = cameraCaptureService)
+    }
+
+    private val shareGateway: AndroidMayaSendMeShareGateway by lazy {
+        AndroidMayaSendMeShareGateway(appContext = applicationContext)
     }
 
     private val diagnosticsLogger: LogcatGuidanceDiagnosticsLogger by lazy {
@@ -168,7 +193,12 @@ class MainActivity : ComponentActivity() {
             cameraCaptureGateway = CameraXSpatialCaptureGateway(cameraCaptureService),
             interactors = GuidanceInteractors(
                 resolveLocationUseCase = resolveUseCase,
-                reconcileLocationUseCase = reconcileUseCase
+                reconcileLocationUseCase = reconcileUseCase,
+                sendMeGateways = MayaSendMeGateways(
+                    mapSnapshotGateway = mapSnapshotter,
+                    frontCameraGateway = frontCameraGateway,
+                    shareGateway = shareGateway
+                )
             ),
             compassSensorProvider = AndroidCompassSensorProvider(applicationContext),
             networkConnectivityProvider = networkProvider
@@ -187,7 +217,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         wasBackgrounded = true
-        guidanceViewModel.onForegroundSessionStopped()
         super.onStop()
     }
 
@@ -198,17 +227,27 @@ class MainActivity : ComponentActivity() {
         )
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
         ColdStartCacheSweeper(applicationContext.cacheDir).sweepColdStartCache()
+        frontCameraGateway.attachLifecycleOwner(this)
+        shareGateway.attachActivity(this)
 
         setContent {
-            MayaTheme {
-                MayaAppRoot(
-                    activity = this@MainActivity,
-                    onboardingViewModel = onboardingViewModel,
-                    guidanceViewModel = guidanceViewModel,
-                    cameraCaptureService = cameraCaptureService
-                )
+            CompositionLocalProvider(LocalOsmDroidMapSnapshotter provides mapSnapshotter) {
+                MayaTheme {
+                    MayaAppRoot(
+                        activity = this@MainActivity,
+                        onboardingViewModel = onboardingViewModel,
+                        guidanceViewModel = guidanceViewModel,
+                        cameraCaptureService = cameraCaptureService
+                    )
+                }
             }
         }
+    }
+
+    override fun onDestroy() {
+        frontCameraGateway.detachLifecycleOwner(this)
+        shareGateway.detachActivity(this)
+        super.onDestroy()
     }
 }
 
@@ -370,11 +409,17 @@ private fun ConsentedGuidanceHost(
         guidanceViewModel = guidanceViewModel
     )
 
+    val contactPickerLauncher = rememberMayaSendMeContactPickerLauncher(
+        context = activity,
+        onContactPicked = guidanceViewModel::onMayaSendMeContactPicked
+    )
+
     val callbacks = buildGuidanceCallbacks(
         guidanceState = guidanceState,
         guidanceViewModel = guidanceViewModel,
         onOpenByokSettings = onboardingViewModel::openByokSettings,
-        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) }
+        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
+        onPickMayaSendMeContact = contactPickerLauncher
     )
 
     GuidanceScreen(
@@ -389,8 +434,15 @@ private fun buildGuidanceCallbacks(
     guidanceState: maya.ui.guidance.GuidanceUiState,
     guidanceViewModel: GuidanceViewModel,
     onOpenByokSettings: () -> Unit,
-    onRequestPermissions: () -> Unit
-): GuidanceScreenCallbacks = remember(guidanceViewModel, onOpenByokSettings, onRequestPermissions, guidanceState) {
+    onRequestPermissions: () -> Unit,
+    onPickMayaSendMeContact: (MayaSendMeChannel) -> Unit
+): GuidanceScreenCallbacks = remember(
+    guidanceViewModel,
+    onOpenByokSettings,
+    onRequestPermissions,
+    onPickMayaSendMeContact,
+    guidanceState
+) {
     GuidanceScreenCallbacks(
         onFindMeClick = {
             if (!guidanceState.hasLocationPermission) {
@@ -424,7 +476,14 @@ private fun buildGuidanceCallbacks(
         },
         onToggleExactCoordinates = guidanceViewModel::toggleExactCoordinates,
         onOpenAboutSheet = guidanceViewModel::openAboutSheet,
-        onDismissAboutSheet = guidanceViewModel::dismissAboutSheet
+        onDismissAboutSheet = guidanceViewModel::dismissAboutSheet,
+        onMayaSendMeSmsClick = { guidanceViewModel.onMayaSendMeClick(MayaSendMeChannel.SMS) },
+        onMayaSendMeEmailClick = { guidanceViewModel.onMayaSendMeClick(MayaSendMeChannel.EMAIL) },
+        onMayaSendMeRecipientChanged = guidanceViewModel::onMayaSendMeRecipientChanged,
+        onMayaSendMePickContact = onPickMayaSendMeContact,
+        onMayaSendMeMessageChanged = guidanceViewModel::onMayaSendMeMessageChanged,
+        onMayaSendMeSend = guidanceViewModel::onMayaSendMeSend,
+        onMayaSendMeDismiss = guidanceViewModel::onMayaSendMeDismiss
     )
 }
 

@@ -65,7 +65,7 @@ class TinkDataStorePreferencesStore internal constructor(
 
     override val showExactCoordinatesFlow: Flow<Boolean> =
         dataStore.observeEncryptedKey(cipher, KEY_SHOW_EXACT_COORDINATES, ioDispatcher)
-            .map { it == "true" }
+            .map { it != "false" }
 
     override suspend fun setConsentGranted(granted: Boolean) {
         withContext(ioDispatcher) {

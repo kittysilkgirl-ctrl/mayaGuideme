@@ -98,9 +98,7 @@ class GuidanceViewModelQuotaLatchTest {
             // Then
             assertNull(state.activeQuotaWarningDialog)
             assertEquals("Broad Street, Oxford", state.visibleStreetAddress)
-            assertNull(state.secondaryLocationReadout)
-            vm.toggleExactCoordinates()
-            assertEquals("///filled.count.soap", vm.uiState.value.secondaryLocationReadout)
+            assertEquals("///filled.count.soap", state.secondaryLocationReadout)
             assertEquals(
                 QuotaLatchStatus.AVAILABLE,
                 store.getQuotaWarningLatch(QuotaChannel.GEMINI_SPATIAL).status
@@ -143,11 +141,11 @@ class GuidanceViewModelQuotaLatchTest {
             assertEquals(MethodologyHealth.ACTIVE, tiles1[MethodologyTileId.OSM])
             assertEquals(MethodologyHealth.ACTIVE, tiles1[MethodologyTileId.VIS])
             assertEquals(MethodologyHealth.STANDBY_OR_FALLBACK, tiles1[MethodologyTileId.W3W])
-            assertNull(firstState.secondaryLocationReadout)
-            vm1.toggleExactCoordinates()
-            assertEquals("51.75480, -1.25440", vm1.uiState.value.secondaryLocationReadout)
+            assertEquals("51.75480, -1.25440", firstState.secondaryLocationReadout)
             vm1.toggleExactCoordinates()
             assertNull(vm1.uiState.value.secondaryLocationReadout)
+            vm1.toggleExactCoordinates()
+            assertEquals("51.75480, -1.25440", vm1.uiState.value.secondaryLocationReadout)
             assertEquals(
                 QuotaLatchStatus.EXHAUSTED_NOTIFIED,
                 store.getQuotaWarningLatch(QuotaChannel.WHAT3WORDS).status
@@ -215,9 +213,7 @@ class GuidanceViewModelQuotaLatchTest {
             assertNotNull(state1.capturedThumbnail)
             assertEquals(ResolutionSource.GPS_ANCHORED, state1.resolvedLocation?.resolutionSource)
             assertEquals(LOCAL_GPS_LAT, state1.resolvedLocation?.latitude ?: 0.0, 1e-6)
-            assertNull(state1.secondaryLocationReadout)
-            vm.toggleExactCoordinates()
-            assertEquals("///local.byok.words", vm.uiState.value.secondaryLocationReadout)
+            assertEquals("///local.byok.words", state1.secondaryLocationReadout)
 
             val tiles = state1.methodologyTilesAt(clock.nowEpochMs())
                 .associate { it.id to it.health }

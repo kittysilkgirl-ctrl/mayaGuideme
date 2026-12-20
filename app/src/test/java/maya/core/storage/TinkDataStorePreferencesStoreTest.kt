@@ -366,7 +366,7 @@ class TinkDataStorePreferencesStoreTest {
     }
 
     @Test
-    fun `Scenario 6 showExactCoordinatesFlow defaults to false and persists encrypted toggle`() =
+    fun `maya-send-me Scenario 3 showExactCoordinatesFlow defaults to true and persists encrypted toggle`() =
         runBlocking {
             // Given
             val dataStore = createDataStore()
@@ -374,26 +374,26 @@ class TinkDataStorePreferencesStoreTest {
             val store = TinkDataStorePreferencesStore(dataStore, cipher, Dispatchers.Unconfined)
             val inMemory = InMemorySecurePreferencesStore()
 
-            // Then: default is false in both encrypted DataStore and in-memory store
-            assertFalse(store.showExactCoordinatesFlow.first())
-            assertFalse(inMemory.showExactCoordinatesFlow.first())
-
-            // When: opted in deliberately and toggled back off
-            store.setShowExactCoordinates(true)
-            inMemory.setShowExactCoordinates(true)
+            // Then: default is true in both encrypted DataStore and in-memory store (DEC-008)
             assertTrue(store.showExactCoordinatesFlow.first())
             assertTrue(inMemory.showExactCoordinatesFlow.first())
 
-            val rawPrefs = dataStore.data.first()
-            val rawEncrypted = requireNotNull(rawPrefs[stringPreferencesKey("show_exact_coordinates_enc")])
-            assertEquals("true", cipher.decrypt(rawEncrypted, "show_exact_coordinates_enc"))
-
+            // When: manually hidden, persisted encrypted, then toggled back on
             store.setShowExactCoordinates(false)
             inMemory.setShowExactCoordinates(false)
-
-            // Then: reverts immediately to false
             assertFalse(store.showExactCoordinatesFlow.first())
             assertFalse(inMemory.showExactCoordinatesFlow.first())
+
+            val rawPrefs = dataStore.data.first()
+            val rawEncrypted = requireNotNull(rawPrefs[stringPreferencesKey("show_exact_coordinates_enc")])
+            assertEquals("false", cipher.decrypt(rawEncrypted, "show_exact_coordinates_enc"))
+
+            store.setShowExactCoordinates(true)
+            inMemory.setShowExactCoordinates(true)
+
+            // Then: returns immediately to true
+            assertTrue(store.showExactCoordinatesFlow.first())
+            assertTrue(inMemory.showExactCoordinatesFlow.first())
         }
 
     private fun createDataStore() = PreferenceDataStoreFactory.create(

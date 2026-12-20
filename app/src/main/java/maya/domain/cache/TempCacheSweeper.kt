@@ -81,16 +81,18 @@ class ColdStartCacheSweeper(
      * - ColdStartCacheSweeperTest.`sweeps ephemeral directory and legacy temp photos while preserving osmdroid cache`
      */
     private fun sweepDirectoryContents(): Int {
-        val ephemeralDir = File(cacheDir, EPHEMERAL_CAPTURES_DIR)
-        val ephemeralDeleted = if (ephemeralDir.exists() && ephemeralDir.isDirectory) {
-            deleteChildrenRecursively(ephemeralDir)
-        } else {
-            0
+        val subdirDeleted = EPHEMERAL_SUBDIRECTORIES.sumOf { subdirName ->
+            val dir = File(cacheDir, subdirName)
+            if (dir.exists() && dir.isDirectory) {
+                deleteChildrenRecursively(dir)
+            } else {
+                0
+            }
         }
         val rootDeleted = cacheDir.listFiles { file ->
             file.isFile && EPHEMERAL_PREFIXES.any { prefix -> file.name.startsWith(prefix) }
         }.orEmpty().count { it.delete() }
-        return ephemeralDeleted + rootDeleted
+        return subdirDeleted + rootDeleted
     }
 
     /**
@@ -115,6 +117,8 @@ class ColdStartCacheSweeper(
 
     companion object {
         const val EPHEMERAL_CAPTURES_DIR = "ephemeral_captures"
+        const val MAYA_SEND_ME_DIR = "maya_send_me"
+        private val EPHEMERAL_SUBDIRECTORIES = listOf(EPHEMERAL_CAPTURES_DIR, MAYA_SEND_ME_DIR)
         private val EPHEMERAL_PREFIXES = listOf("panic_", "maya_capture_")
 
         @Volatile

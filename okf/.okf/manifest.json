@@ -13,7 +13,7 @@
     "drive_src_remote": "gdrive:thinkpad-dev/mayaGuideme/src",
     "drive_okf_remote": "gdrive:thinkpad-dev/mayaGuideme/okf"
   },
-  "generated_at": "2026-12-15T22:28:00Z",
+  "generated_at": "2026-12-19T19:40:00Z",
   "entry_point": "index.md",
   "concepts": [
     {
@@ -116,19 +116,21 @@
       "id": "emergency-contact-settings",
       "path": ".okf/requirements/emergency-contact-settings.yaml",
       "type": "requirement",
-      "status": "approved",
-      "priority": "high",
-      "updated_at": "2026-11-24T22:35:00Z",
-      "summary": "Material 3 emergency contact settings dialog with zero-permission Contact Picker (API 37+ ACTION_PICK_CONTACTS one-shot Session URI copy / API < 37 ACTION_PICK), manual entry, and DataStore + Tink storage."
+      "status": "superseded",
+      "superseded_by": "maya-send-me",
+      "priority": "low",
+      "updated_at": "2026-12-19T19:40:00Z",
+      "summary": "Superseded by maya-send-me (DEC-007). Previously specified Material 3 emergency contact settings dialog with Tink persistence."
     },
     {
       "id": "send-a-friend-panic-alert",
       "path": ".okf/requirements/send-a-friend-panic-alert.yaml",
       "type": "requirement",
-      "status": "approved",
-      "priority": "high",
-      "updated_at": "2026-11-24T22:35:00Z",
-      "summary": "Consent-gated panic alert preempting UI lock: silent API 31+ multipart SMS first, fresh GPS + rear/front photos, cold-start-retained FileProvider URIs, and sequential email + WhatsApp/share-sheet handoffs."
+      "status": "superseded",
+      "superseded_by": "maya-send-me",
+      "priority": "low",
+      "updated_at": "2026-12-19T19:40:00Z",
+      "summary": "Superseded by maya-send-me (DEC-007). Previously specified silent background SmsManager (SEND_SMS) panic dispatch."
     },
     {
       "id": "pre-launch-free-keys-byok-and-release-branch",
@@ -165,6 +167,15 @@
       "priority": "critical",
       "updated_at": "2026-12-17T00:50:00Z",
       "summary": "0.1.0-rc4 Gold honesty & OPSEC hardening: unified lat/lon + what3words hidden default & auto-rehide, accuracy-gated what3words (<=10m / 10..25m / >25m) + drift hysteresis, geodesic OSMDroid uncertainty circle, masked FLAG_SECURE BYOK dialog, server-attested visual_frame_used & reconciliation_mode, and code-traced privacy evidence."
+    },
+    {
+      "id": "maya-send-me",
+      "path": ".okf/requirements/maya-send-me.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "critical",
+      "updated_at": "2026-12-19T19:40:00Z",
+      "summary": "Final 0.1.0 completion feature (DEC-007): top-right SMS & Email triggers alongside ?/⚙ capturing hi-res full-tonal Rec. 709 B&W OSMDroid map snapshot (max 2048px, JPEG 90) + front-camera photo (max 1920px, JPEG 90), showExactCoordinates=true default without auto-rehide, editable 'This is where I am.' multi-coordinate composer, zero-permission Contact Picker, and cold-start-retained FileProvider MMS/RCS & Email ACTION_SEND_MULTIPLE handoffs; supersedes send-a-friend-panic-alert and emergency-contact-settings."
     }
   ],
   "notes": [

@@ -99,7 +99,9 @@ private fun MethodologyTileChip(tile: MethodologyTileState) {
         )
         Text(
             text = tile.id.name,
-            style = TILE_TEXT_STYLE
+            style = TILE_TEXT_STYLE,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

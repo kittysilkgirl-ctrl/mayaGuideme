@@ -137,8 +137,8 @@ class Rc2GoldReviewHardeningTest {
         // Given / When: inspecting compiled BuildConfig metadata
         val fieldNames = BuildConfig::class.java.declaredFields.map { it.name }
 
-        // Then: version is on 0.1.0-rc*, only public HTTPS edge base URL exists, zero key/token fields
-        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.1.0-rc"))
+        // Then: version is on 0.1.0*, only public HTTPS edge base URL exists, zero key/token fields
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.1.0"))
         assertTrue(BuildConfig.MAYA_EDGE_BASE_URL.startsWith("https://"))
         assertFalse(fieldNames.any { it.contains("API_KEY", ignoreCase = true) })
         assertFalse(fieldNames.any { it.contains("BEARER", ignoreCase = true) })
@@ -204,9 +204,9 @@ class Rc2GoldReviewHardeningTest {
      * Scenario 6 (`exact-coordinates-hidden-by-default`).
      */
     @Test
-    fun `Scenario 6 exact latitude and longitude are hidden by default and reveal or hide on toggle`() =
+    fun `Scenario 6 exact latitude and longitude default visible and hide or reveal on manual toggle`() =
         runBlocking {
-            // Given: live GPS fix with no explicit opt-in to show exact coordinates
+            // Given: live GPS fix with unset show_exact_coordinates (DEC-007 / DEC-008 default true)
             val store = InMemorySecurePreferencesStore(initialConsentGranted = true)
             val vm = createGuidanceVm(store)
             vm.onPermissionsUpdated(hasCameraPermission = false, hasLocationPermission = true, false)
@@ -215,22 +215,22 @@ class Rc2GoldReviewHardeningTest {
             vm.onFindMeClick()
             val defaultState = vm.uiState.value
 
-            // Then: raw latitude/longitude and what3words are hidden by default and calm toggle offers reveal
-            assertFalse(defaultState.showExactCoordinates)
-            assertNull(defaultState.visibleExactCoordinates)
-            assertNull(defaultState.secondaryLocationReadout)
-            assertEquals("Show exact location text", defaultState.exactCoordinatesToggleLabel)
+            // Then: exact location text is visible by default and calm toggle offers manual hide
+            assertTrue(defaultState.showExactCoordinates)
+            assertEquals("51.75200, -1.25770", defaultState.visibleExactCoordinates)
+            assertEquals("51.75200, -1.25770", defaultState.secondaryLocationReadout)
+            assertEquals("Hide exact location text", defaultState.exactCoordinatesToggleLabel)
 
-            // When: user explicitly taps "Show exact location text", then hides them again
-            vm.toggleExactCoordinates()
-            assertTrue(store.showExactCoordinatesFlow.first())
-            assertEquals("51.75200, -1.25770", vm.uiState.value.visibleExactCoordinates)
-            assertEquals("Hide exact location text", vm.uiState.value.exactCoordinatesToggleLabel)
-
+            // When: user manually taps "Hide exact location text", then shows them again
             vm.toggleExactCoordinates()
             assertFalse(store.showExactCoordinatesFlow.first())
             assertNull(vm.uiState.value.visibleExactCoordinates)
             assertNull(vm.uiState.value.secondaryLocationReadout)
+            assertEquals("Show exact location text", vm.uiState.value.exactCoordinatesToggleLabel)
+
+            vm.toggleExactCoordinates()
+            assertTrue(store.showExactCoordinatesFlow.first())
+            assertEquals("51.75200, -1.25770", vm.uiState.value.visibleExactCoordinates)
         }
 
     /**
@@ -270,13 +270,13 @@ class Rc2GoldReviewHardeningTest {
         vm.onTakePicture()
         val state = vm.uiState.value
 
-        // Then: accuracy radius, confidence %, OSM landmark, and grounding sentence render; coords stay hidden
+        // Then: accuracy radius, confidence %, OSM landmark, grounding sentence, and exact coords render
         assertEquals(4, state.accuracyRadiusMeters)
         assertEquals(91, state.confidencePercent)
         assertEquals("Radcliffe Camera", state.matchedLandmarkName)
         assertTrue(state.groundingSentence.orEmpty().contains("Radcliffe Camera"))
         assertTrue(state.groundingSentence.orEmpty().contains("Take your time"))
-        assertNull(state.visibleExactCoordinates)
+        assertEquals("51.75330, -1.25410", state.visibleExactCoordinates)
     }
 
     /**
@@ -323,7 +323,7 @@ class Rc2GoldReviewHardeningTest {
         assertNull(state.groundingSentence)
         assertNull(state.visibleStreetAddress)
         assertTrue(state.comparableWaypoints.isEmpty())
-        assertNull(state.visibleExactCoordinates)
+        assertEquals("51.75200, -1.25770", state.visibleExactCoordinates)
     }
 
     private fun createGuidanceVm(

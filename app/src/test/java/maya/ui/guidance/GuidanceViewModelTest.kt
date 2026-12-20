@@ -151,18 +151,18 @@ class GuidanceViewModelTest {
         viewModel.onFindMeClick()
         val state = viewModel.uiState.value
 
-        // Then: map centers immediately on GPS fix without exposing raw coordinates by default
+        // Then: map centers immediately on GPS fix with exact coordinates visible by default (DEC-008)
         assertNotNull(state.resolvedLocation)
-        assertNull(state.secondaryLocationReadout)
-        assertNull(state.visibleExactCoordinates)
+        assertEquals("51.75200, -1.25770", state.secondaryLocationReadout)
+        assertEquals("51.75200, -1.25770", state.visibleExactCoordinates)
         assertTrue(state.mapCenterTrigger > 0L)
         assertFalse(state.isCameraFrameVisible)
 
-        // And: deliberate toggle reveals and hides exact coordinates
-        viewModel.toggleExactCoordinates()
-        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
+        // And: manual toggle hides and reveals exact coordinates
         viewModel.toggleExactCoordinates()
         assertNull(viewModel.uiState.value.secondaryLocationReadout)
+        viewModel.toggleExactCoordinates()
+        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
     }
 
     /**
@@ -197,7 +197,7 @@ class GuidanceViewModelTest {
         assertTrue(inFlight.isResolving)
         assertFalse(inFlight.isFindMeEnabled)
         assertNotNull(inFlight.resolvedLocation)
-        assertNull(inFlight.secondaryLocationReadout)
+        assertEquals("51.75200, -1.25770", inFlight.secondaryLocationReadout)
 
         // When: edge responds with resolved landmark street address
         edgeGate.complete(
@@ -215,14 +215,12 @@ class GuidanceViewModelTest {
         )
         val completed = viewModel.uiState.value
 
-        // Then: spinner hidden, map enriched with address, thumbnail persisted (RC3 Scenario 2), coords hidden
+        // Then: spinner hidden, map enriched with address, thumbnail persisted (RC3 Scenario 2), coords visible
         assertFalse(completed.isResolving)
         assertTrue(completed.isFindMeEnabled)
         assertNotNull(completed.capturedThumbnail)
         assertEquals("High Street, Oxford", completed.visibleStreetAddress)
-        assertNull(completed.secondaryLocationReadout)
-        viewModel.toggleExactCoordinates()
-        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
+        assertEquals("51.75200, -1.25770", completed.secondaryLocationReadout)
     }
 
     /**
@@ -262,11 +260,9 @@ class GuidanceViewModelTest {
         viewModel.onTakePicture()
         val state = viewModel.uiState.value
 
-        // Then: hidden by default (RC4 Scenario 1); prefers what3words over lat/lon once revealed
+        // Then: visible by default (DEC-008); prefers what3words over lat/lon
         assertNull(state.visibleStreetAddress)
-        assertNull(state.secondaryLocationReadout)
-        viewModel.toggleExactCoordinates()
-        assertEquals("///filled.count.soap", viewModel.uiState.value.secondaryLocationReadout)
+        assertEquals("///filled.count.soap", state.secondaryLocationReadout)
     }
 
     /**
@@ -535,9 +531,7 @@ class GuidanceViewModelTest {
         // Then
         assertTrue(state.isOffline)
         assertNotNull(state.resolvedLocation)
-        assertNull(state.secondaryLocationReadout)
-        viewModel.toggleExactCoordinates()
-        assertEquals("51.75200, -1.25770", viewModel.uiState.value.secondaryLocationReadout)
+        assertEquals("51.75200, -1.25770", state.secondaryLocationReadout)
     }
 
     @Test
@@ -584,7 +578,7 @@ class GuidanceViewModelTest {
         assertFalse(state.isCameraFrameVisible)
         assertFalse(state.isReconciling)
         assertEquals(maya.domain.reconcile.LocationSource.HOSTED_RECONCILED, state.locationSource)
-        assertNull(state.secondaryLocationReadout)
+        assertEquals("51.75240, -1.25450", state.secondaryLocationReadout)
         assertEquals(1, state.comparableWaypoints.size)
         assertEquals("St Mary's Church", state.comparableWaypoints.first().name)
         assertEquals("St Mary's Church", state.matchedLandmarkName)
@@ -628,9 +622,7 @@ class GuidanceViewModelTest {
         assertFalse(state.isReconciling)
         assertNotNull(state.capturedThumbnail)
         assertEquals(maya.domain.reconcile.LocationSource.HOSTED_RECONCILED, state.locationSource)
-        assertNull(state.secondaryLocationReadout)
-        viewModel.toggleExactCoordinates()
-        assertEquals("51.75300, -1.25500", viewModel.uiState.value.secondaryLocationReadout)
+        assertEquals("51.75300, -1.25500", state.secondaryLocationReadout)
         viewModel.onFindMeClick()
         assertNull(viewModel.uiState.value.capturedThumbnail)
     }
@@ -654,7 +646,7 @@ class GuidanceViewModelTest {
 
         // Then: falls back to RAW_GPS_FALLBACK cleanly with zero crash, zero fabricated fields, hidden coords
         assertEquals(maya.domain.reconcile.LocationSource.RAW_GPS_FALLBACK, state.locationSource)
-        assertNull(state.secondaryLocationReadout)
+        assertEquals("51.75200, -1.25770", state.secondaryLocationReadout)
         assertNull(state.matchedLandmarkName)
         assertNull(state.confidencePercent)
         assertNull(state.groundingSentence)
@@ -721,10 +713,8 @@ class GuidanceViewModelTest {
         viewModel.onFindMeClick()
         val state = viewModel.uiState.value
 
-        // Then: ///index.home.raft hidden by default until revealed, TELEMETRY_REFINED recorded, W3W ACTIVE
-        assertNull(state.secondaryLocationReadout)
-        viewModel.toggleExactCoordinates()
-        assertEquals("///index.home.raft", viewModel.uiState.value.secondaryLocationReadout)
+        // Then: ///index.home.raft visible by default (DEC-008), TELEMETRY_REFINED recorded, W3W ACTIVE
+        assertEquals("///index.home.raft", state.secondaryLocationReadout)
         assertEquals(ResolutionSource.TELEMETRY_REFINED, state.resolvedLocation?.resolutionSource)
         val fixTs = requireNotNull(state.lastFixRecordedEpochMs)
         val freshTiles = state.methodologyTilesAt(fixTs + 10_000L).associate { it.id to it.health }

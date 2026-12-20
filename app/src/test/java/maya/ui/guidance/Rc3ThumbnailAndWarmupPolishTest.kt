@@ -59,8 +59,8 @@ class Rc3ThumbnailAndWarmupPolishTest {
     }
 
     @Test
-    fun `release versionName has 0_1_0-rc prefix and MAYA_EDGE_BASE_URL uses HTTPS`() {
-        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.1.0-rc"))
+    fun `release versionName has 0_1_0 prefix and MAYA_EDGE_BASE_URL uses HTTPS`() {
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.1.0"))
         assertTrue(BuildConfig.MAYA_EDGE_BASE_URL.startsWith("https://"))
     }
 

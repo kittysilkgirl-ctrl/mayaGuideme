@@ -34,7 +34,8 @@ import maya.domain.usecase.ResolveGuidanceLocationUseCase
 data class GuidanceInteractors(
     val resolveLocationUseCase: ResolveGuidanceLocationUseCase,
     val reconcileLocationUseCase: ReconcileLocationUseCase? = null,
-    val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() }
+    val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() },
+    val sendMeGateways: MayaSendMeGateways = MayaSendMeGateways()
 )
 
 private data class ObservedPreferences(
@@ -105,6 +106,16 @@ class GuidanceViewModel(
         )
     }
 
+    internal val mayaSendMeCoordinator: MayaSendMeCoordinator by lazy {
+        MayaSendMeCoordinator(
+            scope = scope,
+            resolveLocationUseCase = interactors.resolveLocationUseCase,
+            gateways = interactors.sendMeGateways,
+            quotaClock = interactors.quotaClock,
+            stateFlow = mutableUiState
+        )
+    }
+
     internal val edgeWarmUpSession = EdgeWarmUpSessionCoordinator(
         scope = scope,
         hasReconcileBackend = interactors.reconcileLocationUseCase != null,
@@ -151,6 +162,7 @@ class GuidanceViewModel(
                     edgeWarmUpSession.maybeWarmUp(consentGranted = true)
                 } else {
                     edgeWarmUpSession.reset()
+                    mayaSendMeCoordinator.cancelAndReset()
                     compassJob?.cancel()
                     compassJob = null
                     gpsAnchorJob?.cancel()
@@ -223,10 +235,8 @@ class GuidanceViewModel(
         }
 
         val reconcileUseCase = interactors.reconcileLocationUseCase
-        rehideExactLocationText()
         mutableUiState.update {
             it.copy(
-                showExactCoordinates = false,
                 permissionMessage = if (state.hasCameraPermission || reconcileUseCase != null) {
                     null
                 } else {
@@ -264,11 +274,9 @@ class GuidanceViewModel(
                 )
             }
         } else {
-            rehideExactLocationText()
             edgeWarmUpSession.maybeWarmUp(consentGranted = state.consentGranted)
             mutableUiState.update {
                 it.copy(
-                    showExactCoordinates = false,
                     isCameraFrameVisible = true,
                     permissionMessage = null,
                     errorDialogMessage = null
@@ -311,10 +319,8 @@ class GuidanceViewModel(
         if (!state.consentGranted || isBusy || !state.hasRequiredPermissions) return
 
         gpsAnchorJob?.cancel()
-        rehideExactLocationText()
         mutableUiState.update {
             it.copy(
-                showExactCoordinates = false,
                 isResolving = true,
                 isReconciling = interactors.reconcileLocationUseCase != null,
                 errorDialogMessage = null,
@@ -451,21 +457,13 @@ fun GuidanceViewModel.onForegroundSessionStarted() {
 }
 
 /**
- * Auto-rehides any revealed exact location text (`lat/lon` + `what3words`) when the user leaves
- * the foreground session (`ON_STOP`) (`rc4-gold-honesty-and-opsec-hardening` Scenario 1).
+ * Lifecycle hook for leaving the foreground session (`ON_STOP`).
+ * Auto-rehide of exact location text was removed per `DEC-007` / `DEC-008`
+ * (`maya-send-me.yaml` Scenario 3); visibility changes only via manual [toggleExactCoordinates].
  */
+@Suppress("UnusedReceiverParameter")
 fun GuidanceViewModel.onForegroundSessionStopped() {
-    rehideExactLocationText()
-}
-
-internal fun GuidanceViewModel.rehideExactLocationText() {
-    val wasRevealed = mutableUiState.value.showExactCoordinates
-    mutableUiState.update { it.copy(showExactCoordinates = false) }
-    if (wasRevealed) {
-        scope.launch {
-            preferencesStore.setShowExactCoordinates(false)
-        }
-    }
+    // Intentionally preserves showExactCoordinates across foreground exit (DEC-008).
 }
 
 /**

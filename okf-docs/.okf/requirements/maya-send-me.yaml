@@ -1,0 +1,194 @@
+okf_version: "0.1"
+type: "requirement"
+id: "maya-send-me"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-19T19:40:00Z"
+
+feature:
+  name: "MayaSendMe — Top-Right SMS & Email Hi-Res B&W Map + Front-Camera & Multi-Coordinate Share"
+  description: >
+    Final 0.1.0 completion feature for Maya guide me. Provides two compact
+    top-right action triggers (SMS and Email) in GuidanceTopOverlay alongside
+    the existing '?' (About) and '⚙' (Settings) buttons. As soon as either
+    trigger is pressed (post-consent), the system immediately captures a
+    high-resolution full-tonal Rec. 709 black-and-white snapshot of the live
+    OSMDroid MapView (including the geodesic uncertainty circle, waypoints, and
+    #E91E63 'X' marker) and a high-resolution full-tonal Rec. 709 black-and-white
+    photo from the front camera, assembles all currently available coordinate
+    and location systems (accuracy-gated what3words, WGS84 GPS coordinates +
+    ±accuracy m, compass heading, verified OSM street/landmark, and OSM pin URL)
+    under the opening line "This is where I am.", and presents an on-screen
+    editable MayaSendMe composer modal. Inside the composer, the user selects a
+    recipient phone number (SMS) or email address (Email) via Android's
+    zero-permission system Contact Picker (or manual entry), optionally edits
+    the message text, and dispatches the message and both FileProvider image
+    attachments through the device's messaging or email client. Also overwrites
+    prior passive HUD coordinate hiding so exact location text is visible by
+    default (showExactCoordinates = true) with auto-rehide removed.
+
+context:
+  application_state: "consented-and-running"
+  role: "application user"
+  target_release: "0.1.0"
+  supersedes:
+    - "send-a-friend-panic-alert"
+    - "emergency-contact-settings"
+  supersedes_partial_behavior_in:
+    - "rc2-gold-review-hardening"
+    - "rc3-thumbnail-and-warmup-polish"
+    - "rc4-gold-honesty-and-opsec-hardening"
+
+conflict_resolutions:
+  - id: "supersedes-silent-send-sms-panic-pipeline"
+    prior_behavior: "send-a-friend-panic-alert.yaml and emergency-contact-settings.yaml specified silent background SmsManager (SEND_SMS) dispatch to pre-saved emergency contacts with rear + front camera photos and sequential WhatsApp intents."
+    resolved_behavior: "MayaSendMe supersedes both unbuilt specs, replacing silent background SEND_SMS (which triggers Android Restricted Settings blocks on sideloaded APKs) with two explicit top-right SMS and Email buttons, hi-res full-tonal B&W OSMDroid map + front-camera captures, an interactive editable on-screen composer, zero-permission per-send contact picking, and standard OS MMS/RCS and Email ACTION_SEND_MULTIPLE intent handoffs."
+  - id: "top-right-triggers-with-rc3-overlay-non-overlap"
+    prior_behavior: "rc3-thumbnail-and-warmup-polish.yaml placed only '?' and '⚙' in the top-right action group of GuidanceTopHeaderRow opposite MethodologyStatusStrip."
+    resolved_behavior: "GuidanceTopOverlay hosts the compact SMS (maya_send_me_sms_button) and Email (maya_send_me_email_button) triggers in the top-right header group alongside '?' and '⚙' with explicit spacing and zero overlap against MethodologyStatusStrip, LocationReadoutCard, or the right-aligned 100.dp CapturedGrayscaleThumbnailCard."
+  - id: "overwrites-passive-hud-coordinate-hiding"
+    prior_behavior: "rc2-gold-review-hardening.yaml Scenario 6 and rc4-gold-honesty-and-opsec-hardening.yaml Scenario 1 defaulted showExactCoordinates to false and auto-rehid exact location text on Find Me, camera open, and foreground exit."
+    resolved_behavior: "DEC-007 overwrites passive HUD hiding: showExactCoordinates defaults to true in GuidanceUiState and SecurePreferencesStore with auto-rehide removed, while preserving the manual Hide/Show exact location text toggle and What3WordsPrecisionPolicy accuracy gating (>25m GPS drift still withholds a false 3m what3words square)."
+
+scenarios:
+  - number: 1
+    id: "top-right-sms-captures-map-and-front-bw-opens-composer-and-sends"
+    name: "Pressing top-right SMS button captures hi-res B&W map and front photo, opens editable composer with all coordinates, picks contact number, and hands off to messaging app"
+    status: "implemented"
+    given:
+      - "Mandatory first-run telemetry consent is granted (consentGranted == true)"
+      - "Location and Camera permissions are granted and Maya guide me is displaying the OSMDroid map with an active or freshly acquired fix"
+    when:
+      - "The user presses the compact top-right SMS button (maya_send_me_sms_button)"
+      - "The user picks a contact phone number from the system Contact Picker, optionally appends custom text to 'This is where I am.', and taps Send"
+    then:
+      - "Immediately upon button press, the live OSMDroid MapView (tiles, uncertainty circle, waypoints, and #E91E63 'X' marker) is captured at native view resolution and converted in memory to high-resolution full-tonal Rec. 709 black-and-white (max 2048px, JPEG 90)"
+      - "Immediately after map snapshot capture, the front camera captures an upright frame converted in memory to high-resolution full-tonal Rec. 709 black-and-white (max 1920px, JPEG 90, cleanly unbinding and restoring any prior CameraX session)"
+      - "An on-screen MayaSendMe SMS composer modal appears showing thumbnails of both hi-res B&W images, a recipient phone field with 'Pick from Contacts', and an editable message body starting with 'This is where I am.' followed by all available coordinate systems (accuracy-gated what3words when <=25m, WGS84 GPS lat/lon + ±accuracy m, compass heading, verified OSM street/landmark when present, and OpenStreetMap pin URL)"
+      - "Picking a contact via CommonDataKinds.Phone.CONTENT_URI populates the recipient phone number with zero READ_CONTACTS permission"
+      - "Tapping Send writes both hi-res B&W JPEGs to app-private cacheDir/maya_send_me/, grants temporary FileProvider read URIs (retained until next cold start), and launches the device messaging ACTION_SEND_MULTIPLE intent pre-populated with the recipient number, full edited text, and both B&W image attachments"
+
+  - number: 2
+    id: "top-right-email-captures-map-and-front-bw-opens-composer-and-sends"
+    name: "Pressing top-right Email button captures hi-res B&W map and front photo, opens editable composer with all coordinates, picks contact email, and hands off to email client"
+    status: "implemented"
+    given:
+      - "Mandatory first-run telemetry consent is granted (consentGranted == true)"
+      - "Location and Camera permissions are granted and Maya guide me is displaying the OSMDroid map"
+    when:
+      - "The user presses the compact top-right Email button (maya_send_me_email_button)"
+      - "The user picks a contact email address from the system Contact Picker, optionally adds custom text to 'This is where I am.', and taps Send"
+    then:
+      - "Both the hi-res full-tonal B&W OSMDroid map snapshot and the hi-res full-tonal B&W front-camera photo are captured immediately upon pressing the top-right Email button"
+      - "The on-screen MayaSendMe Email composer modal displays both B&W attachment previews, a recipient email field with 'Pick from Contacts', and the editable 'This is where I am.' multi-coordinate body"
+      - "Picking a contact via CommonDataKinds.Email.CONTENT_URI populates the recipient email address with zero READ_CONTACTS permission"
+      - "Tapping Send launches ACTION_SEND_MULTIPLE pre-populated with EXTRA_EMAIL, subject 'Maya Guide Me — This is where I am', the user's edited multi-coordinate message body, and temporary FileProvider read URIs for both hi-res B&W images"
+
+  - number: 3
+    id: "default-visible-exact-coordinates-without-auto-rehide"
+    name: "Exact location text defaults to visible and does not auto-rehide on capture or foreground exit"
+    status: "implemented"
+    given:
+      - "A fresh install or reset SecurePreferencesStore with no prior override of show_exact_coordinates"
+      - "Maya guide me holds a live GPS fix or reconciled spatial result"
+    when:
+      - "GuidanceScreen renders, or the user triggers Find Me, opens the camera, leaves the foreground session, or closes MayaSendMe"
+    then:
+      - "showExactCoordinates defaults to true in both GuidanceUiState and SecurePreferencesStore"
+      - "Auto-rehide is removed so starting Find Me, opening the live camera frame, taking a picture, or leaving the foreground session does not reset showExactCoordinates to false"
+      - "The user can still manually toggle exact location text off or back on, and What3WordsPrecisionPolicy continues to gate 3-word addresses by horizontal accuracy (<=10m exact, >10..25m approx. area centre, >25m withheld)"
+
+  - number: 4
+    id: "acquires-fresh-gps-and-enforces-honest-coordinate-formatting"
+    name: "MayaSendMe acquires a fresh GPS fix when none is cached and formats available coordinate systems honestly"
+    status: "implemented"
+    given:
+      - "Mandatory first-run consent and Location permission are granted"
+      - "The user presses the top-right SMS or Email button either before the first Find Me fix or while holding an indoor/outdoor fix"
+    when:
+      - "MayaSendMe assembles the coordinate payload"
+    then:
+      - "If no resolved location exists yet, MayaSendMe requests a fresh local GPS fix (centering the map before snapshotting if returned within timeout) so coordinates are included whenever hardware GPS is available"
+      - "Every available coordinate/location system is included: WGS84 decimal latitude/longitude with ±accuracy m, live compass heading if available, verified OSM landmark/street if hosted reconciliation succeeded, accuracy-gated what3words (exact <=10m, 'Approx. area centre (±N m)' for >10..25m, omitted when >25m or unresolved), and OpenStreetMap pin URL"
+
+  - number: 5
+    id: "front-camera-unavailable-or-denied-still-opens-composer-with-map-snapshot"
+    name: "Missing front camera, denied CAMERA permission, or front shutter failure degrades cleanly with B&W map snapshot and coordinates"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "Mandatory first-run consent is granted"
+      - "CAMERA permission is denied, the handset has no front camera, or front-camera capture fails"
+    when:
+      - "The user presses the top-right SMS or Email button"
+    then:
+      - "Maya guide me does not crash or block location sharing"
+      - "The hi-res B&W OSMDroid map snapshot and all available coordinate systems still populate the MayaSendMe composer modal alongside a calm notice that the front-camera photo was unavailable"
+      - "The user can still pick a contact, edit the message, and send the map snapshot and coordinates"
+
+  - number: 6
+    id: "contact-picker-cancelled-or-mms-unavailable-fallback"
+    name: "Cancelled contact picker allows manual recipient entry and non-MMS devices fall back cleanly without losing text"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "The MayaSendMe SMS or Email composer modal is open on screen"
+    when:
+      - "The user cancels the system Contact Picker, or taps Send on a device with no MMS/email handler supporting dual image attachments"
+    then:
+      - "Cancelling the Contact Picker returns cleanly to the composer with captured B&W photos and edited text preserved, allowing manual phone number or email typing"
+      - "On SMS handoff, if no default messaging package accepts ACTION_SEND_MULTIPLE image attachments, Maya guide me falls back cleanly to ACTION_SENDTO (smsto:) carrying the recipient and full 'This is where I am.' coordinate text (or system chooser) with a clear calm status message"
+
+  - number: 7
+    id: "maya-send-me-blocked-before-consent"
+    name: "Top-right SMS and Email buttons cannot execute before mandatory first-run consent"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "consentGranted == false on first launch"
+    when:
+      - "TelemetryConsentDialog is active"
+    then:
+      - "Neither top-right MayaSendMe button is reachable or executable, and zero map, camera, GPS, or intent operations can run"
+
+implementation_expectations:
+  ui_top_right_entry_points:
+    placement: "Top-right action row of GuidanceTopOverlay in GuidanceScreen.kt alongside '?' (About) and '⚙' (Settings)."
+    controls:
+      - "Compact SMS icon button (testTag = 'maya_send_me_sms_button', contentDescription = 'MayaSendMe via SMS')"
+      - "Compact Email icon button (testTag = 'maya_send_me_email_button', contentDescription = 'MayaSendMe via Email')"
+    layout_non_overlap: "Keep SMS, Email, '?', and '⚙' cleanly aligned in the top-right header action group with explicit spacing and zero overlap against MethodologyStatusStrip, LocationReadoutCard, or the right-aligned 100.dp CapturedGrayscaleThumbnailCard."
+  passive_hud_coordinates:
+    default_visible: true
+    persistence_default: "showExactCoordinates defaults to true in both GuidanceUiState and SecurePreferencesStore."
+    auto_rehide: "Removed — onFindMeClick, openCameraFrame, onTakePicture, and onForegroundSessionStopped do not reset showExactCoordinates to false."
+    precision_gating: "Retain What3WordsPrecisionPolicy thresholds (<=10m exact, >10..25m approx. area centre, >25m withheld) and drift hysteresis."
+  hi_res_bw_dual_capture:
+    map_snapshot:
+      source: "Live OSMDroid MapView rendered off-screen onto an ARGB_8888 Bitmap at full native MapView pixel dimensions on the main thread (mapView.draw(Canvas(bitmap))) so map tiles, MayaUncertaintyCircleOverlay, MayaWaypointsOverlay, and MayaCrossMarkerOverlay are captured together."
+      conversion: "Pure-Kotlin full-tonal Rec. 709 luminance grayscale conversion (R = G = B = round(0.2126*R + 0.7152*G + 0.0722*B)) encoded as high-resolution JPEG (quality 90, clamped at max 2048px long edge — do NOT apply the 768px edge-only convolution filter used for cloud Overpass/Gemini payloads)."
+    front_camera_snapshot:
+      camera_selector: "CameraSelector.DEFAULT_FRONT_CAMERA bound to LifecycleOwner via CameraCaptureService / dedicated front capture gateway; cleanly unbind any active rear Preview/ImageCapture first and release after capture."
+      conversion: "Normalize EXIF upright rotation and convert to high-resolution full-tonal Rec. 709 monochrome grayscale JPEG (quality 90, max 1920px long edge — NOT high-pass edge silhouette)."
+      graceful_degradation: "Timeout (5s) or front-camera failure returns partial capture (map snapshot + null front photo) rather than failing the share flow."
+  composer_modal_and_zero_permission_contacts:
+    modal_component: "Stateless Material 3 MayaSendMeDialog / ModalBottomSheet driven by immutable MayaSendMeUiState inside GuidanceUiState."
+    editable_body_contract:
+      opening_line: "This is where I am."
+      included_systems:
+        - "what3words: included via What3WordsPrecisionPolicy when <= 25.0m (exact <= 10.0m, 'Approx. area centre (±N m)' for 10.0..25.0m, withheld when > 25.0m)"
+        - "GPS (WGS84): formatted decimal latitude, longitude and ±accuracyRadiusMeters"
+        - "Compass Heading: degrees and cardinal label when available"
+        - "Matched Landmark / Street: included when active fix is verified HOSTED_RECONCILED"
+        - "OpenStreetMap Link: https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=18/{lat}/{lon}"
+    contact_picker_contracts:
+      zero_permissions: "Do NOT declare android.permission.READ_CONTACTS or android.permission.SEND_SMS in AndroidManifest.xml."
+      sms_phone_picker: "Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI) — query returned single data-row URI immediately inside ActivityResult callback for DISPLAY_NAME and Phone.NUMBER."
+      email_address_picker: "Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Email.CONTENT_URI) — query returned single data-row URI immediately inside ActivityResult callback for DISPLAY_NAME and Email.ADDRESS."
+  ephemeral_fileprovider_and_intent_handoff:
+    manifest_and_xml:
+      file_provider: "Configure androidx.core.content.FileProvider ('${applicationId}.fileprovider') with res/xml/file_paths.xml exposing <cache-path name=\"maya_send_me\" path=\"maya_send_me/\" />."
+      queries_block: "Declare Android 11+ <queries> entries for ACTION_SEND_MULTIPLE (image/jpeg), ACTION_SENDTO (smsto:), and ACTION_SENDTO (mailto:)."
+    cold_start_retention: "Write JPEGs to cacheDir/maya_send_me/ and retain until next cold app start (or explicit clear); NEVER delete files on ActivityResult return while messaging/email apps read content:// URIs asynchronously."
+    sms_mms_handoff: "Build ACTION_SEND_MULTIPLE (type = 'image/jpeg') with EXTRA_STREAM = arrayListOf(mapUri, frontUri) (or single URI if front photo unavailable), EXTRA_TEXT and 'sms_body' = editedText, 'address' = recipientPhone, ClipData holding all URIs, and FLAG_GRANT_READ_URI_PERMISSION, targeted to Telephony.Sms.getDefaultSmsPackage(context) when resolvable; fall back to ACTION_SENDTO Uri.parse('smsto:' + Uri.encode(recipientPhone)) with 'sms_body' if no MMS image handler resolves."
+    email_handoff: "Build ACTION_SEND_MULTIPLE (type = 'image/jpeg') with EXTRA_EMAIL = arrayOf(recipientEmail), EXTRA_SUBJECT = 'Maya Guide Me — This is where I am', EXTRA_TEXT = editedText, EXTRA_STREAM = attachmentUris, ClipData, and FLAG_GRANT_READ_URI_PERMISSION."
