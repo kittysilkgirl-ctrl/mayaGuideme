@@ -24,6 +24,7 @@ import maya.domain.model.GpsFix
 import maya.domain.model.GuidanceError
 import maya.domain.model.GuidanceResult
 import maya.domain.share.BuildLocationSharePayloadUseCase
+import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.CapturedShareBundle
 import maya.domain.share.ShareChannel
 import maya.domain.share.ShareDispatchOutcome
@@ -351,7 +352,7 @@ class HudShareLocationViewModelTest {
                 resolveLocationUseCase = resolveUseCase,
                 hudShare = HudShareDependencies(
                     buildPayloadUseCase = BuildLocationSharePayloadUseCase(locationProvider),
-                    snapshotCapturer = { profile, hasCam ->
+                    captureBundleUseCase = CaptureHighPassShareBundleUseCase { profile, hasCam ->
                         capturedProfiles.add(profile)
                         captureHandler(profile, hasCam)
                     },

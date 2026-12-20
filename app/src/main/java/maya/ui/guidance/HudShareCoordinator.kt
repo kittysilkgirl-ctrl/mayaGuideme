@@ -6,24 +6,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import maya.domain.share.BuildLocationSharePayloadUseCase
+import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.CapturedShareBundle
 import maya.domain.share.LocationShareTelemetrySnapshot
 import maya.domain.share.ShareChannel
 import maya.domain.share.ShareDispatchOutcome
 import maya.domain.share.ShareDispatchRequest
-import maya.domain.share.ShareImageProfile
 import maya.domain.share.ShareIntentDispatcher
 import maya.domain.share.ShareRecipient
 import maya.domain.share.ShareRecipientDialogUiState
 import maya.domain.share.ShareRecipientValidator
-import maya.domain.share.ShareSnapshotCapturer
 
 /**
  * Optional dependency bundle for the 3-channel top-right HUD share workflow (`SMS`, `MMS`, `Email`).
  */
 data class HudShareDependencies(
     val buildPayloadUseCase: BuildLocationSharePayloadUseCase? = null,
-    val snapshotCapturer: ShareSnapshotCapturer? = null,
+    val captureBundleUseCase: CaptureHighPassShareBundleUseCase? = null,
     val intentDispatcher: ShareIntentDispatcher? = null
 )
 
@@ -220,31 +219,16 @@ private object HudShareExecutionSupport {
         dependencies: HudShareDependencies,
         channel: ShareChannel,
         hasCameraPermission: Boolean
-    ): CapturedShareBundle = when (channel) {
-        ShareChannel.SMS -> CapturedShareBundle()
-        ShareChannel.MMS -> captureWithProfile(
-            dependencies = dependencies,
-            profile = ShareImageProfile.MMS_768P,
+    ): CapturedShareBundle {
+        if (!channel.requiresSnapshots) return CapturedShareBundle()
+        return dependencies.captureBundleUseCase?.execute(
+            channel = channel,
             hasCameraPermission = hasCameraPermission
-        )
-        ShareChannel.EMAIL -> captureWithProfile(
-            dependencies = dependencies,
-            profile = ShareImageProfile.EMAIL_1080P,
-            hasCameraPermission = hasCameraPermission
+        ) ?: CapturedShareBundle(
+            degradedToTextOnly = true,
+            statusNotice = "Snapshot service unavailable — sharing location telemetry text."
         )
     }
-
-    private suspend fun captureWithProfile(
-        dependencies: HudShareDependencies,
-        profile: ShareImageProfile,
-        hasCameraPermission: Boolean
-    ): CapturedShareBundle = dependencies.snapshotCapturer?.captureShareBundle(
-        profile = profile,
-        hasCameraPermission = hasCameraPermission
-    ) ?: CapturedShareBundle(
-        degradedToTextOnly = true,
-        statusNotice = "Snapshot service unavailable — sharing location telemetry text."
-    )
 
     fun toTelemetrySnapshot(state: GuidanceUiState): LocationShareTelemetrySnapshot {
         val loc = state.resolvedLocation

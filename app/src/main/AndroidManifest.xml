@@ -46,6 +46,9 @@
             <data android:mimeType="vnd.android.cursor.dir/email_v2" />
         </intent>
         <intent>
+            <action android:name="android.provider.action.PICK_CONTACTS" />
+        </intent>
+        <intent>
             <action android:name="android.provider.Telephony.SMS_DELIVER" />
         </intent>
     </queries>

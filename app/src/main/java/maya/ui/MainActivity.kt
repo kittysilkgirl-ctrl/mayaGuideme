@@ -60,6 +60,7 @@ import maya.data.share.AndroidShareIntentDispatcher
 import maya.data.share.AndroidShareSnapshotCapturer
 import maya.domain.cache.ColdStartCacheSweeper
 import maya.domain.share.BuildLocationSharePayloadUseCase
+import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.ShareChannel
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
@@ -194,7 +195,7 @@ class MainActivity : ComponentActivity() {
         )
         val hudShareDeps = HudShareDependencies(
             buildPayloadUseCase = BuildLocationSharePayloadUseCase(locationProvider = locationProvider),
-            snapshotCapturer = shareSnapshotCapturer,
+            captureBundleUseCase = CaptureHighPassShareBundleUseCase(snapshotCapturer = shareSnapshotCapturer),
             intentDispatcher = shareIntentDispatcher
         )
         return GuidanceViewModel(
