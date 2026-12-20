@@ -1,0 +1,97 @@
+okf_version: "0.1"
+type: "requirement"
+id: "share-location-email"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-20T13:15:00Z"
+
+feature:
+  name: "Top-Right HUD Share Location & Photos via Email (1080px Q88 B&W High-Pass)"
+  description: >
+    Provides a consent-gated 48.dp Material 3 Email icon button in the top-right
+    HUD share row on GuidanceScreen directly beneath '?' and '⚙'. Launches
+    Android's zero-permission Email Contact Picker (API 37+
+    ContactsPickerSessionContract requesting CommonDataKinds.Email.CONTENT_ITEM_TYPE
+    or API < 37 ACTION_PICK CommonDataKinds.Email.CONTENT_URI), confirms or edits
+    the email address in ShareRecipientConfirmDialog, captures a front camera
+    frame (CameraSelector.DEFAULT_FRONT_CAMERA) and live OSMDroid MapView
+    snapshot (PixelCopy with Canvas fallback), processes both through strict
+    native-resolution luminance grayscale (Y = 0.299R + 0.587G + 0.114B) ->
+    full-resolution high-pass structural edge filter -> downscale to
+    maxEdgePx = 1080 (strictly below 2160px / 4K) -> EXIF-stripped JPEG Q88 in
+    cacheDir/share_temp/, and dispatches an email-scoped ACTION_SEND_MULTIPLE
+    intent with FileProvider + ClipData.
+
+context:
+  application_state: "consented-and-running"
+  role: "application user"
+  target_release: "0.1.0"
+  supersedes:
+    - "maya-send-me"
+    - "send-a-friend-panic-alert"
+    - "emergency-contact-settings"
+
+scenarios:
+  - number: 1
+    id: "email-share-captures-1080px-q88-high-pass-bundle-and-dispatches-email-intent"
+    name: "Tapping top-right Email picks email contact, confirms recipient, captures 1080px (< 2160px) Q88 B&W high-pass front + map JPEGs, and launches email intent"
+    status: "implemented"
+    given:
+      - "consent_granted == true in SecurePreferencesStore"
+      - "Camera and Location permissions are granted and OSMDroid MapView is active"
+    when:
+      - "The user taps 'Share location and photos by Email', selects an email contact, and taps Send in ShareRecipientConfirmDialog"
+    then:
+      - "Both front-camera and MapView frames run native luminance grayscale -> full-resolution high-pass -> downscale to maxEdgePx = 1080 (strictly < 2160px) -> EXIF-free JPEG quality 88 in cacheDir/share_temp/"
+      - "Email-scoped ACTION_SEND_MULTIPLE launches with EXTRA_EMAIL, EXTRA_SUBJECT, EXTRA_TEXT, EXTRA_STREAM, ClipData, and FLAG_GRANT_READ_URI_PERMISSION"
+      - "Temp files in cacheDir/share_temp/ are retained for background email upload and swept only on next app cold start"
+
+  - number: 2
+    id: "email-camera-denied-or-front-lens-missing-still-shares-map-snapshot-and-telemetry"
+    name: "Denied CAMERA permission, missing front lens, or CameraX exception still dispatches 1080px B&W high-pass map snapshot + telemetry with calm notice"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "consent_granted == true"
+      - "CAMERA permission is denied, no front camera exists, or CameraX throws an exception"
+    when:
+      - "The user confirms Send for Email"
+    then:
+      - "Maya Guide Me catches the camera failure without crashing, packages the 1080px B&W high-pass MapView snapshot + spatial telemetry text, dispatches Email, and emits a non-blocking status notice in GuidanceUiState"
+
+  - number: 3
+    id: "email-io-exception-or-oom-recycles-bitmaps-and-degrades-to-text-only-email"
+    name: "Low storage (IOException) or OutOfMemoryError recycles Bitmaps in finally blocks and degrades to text-only Email with notice"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "consent_granted == true and ShareRecipientConfirmDialog confirmed an Email recipient"
+    when:
+      - "Snapshot capture or cacheDir/share_temp/ write throws IOException or OutOfMemoryError"
+    then:
+      - "All Bitmap instances are recycled in finally blocks without crashing"
+      - "Sharing degrades cleanly to text-only Email (mailto: / ACTION_SEND) carrying full spatial telemetry text and emits a non-blocking status notice"
+
+  - number: 4
+    id: "email-no-email-client-installed-falls-back-cleanly"
+    name: "Missing email client (ActivityNotFoundException) falls back to chooser or clear non-blocking notice"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "No installed app directly resolves the mailto:-scoped email intent"
+    when:
+      - "AndroidShareIntentDispatcher dispatches the Email share bundle"
+    then:
+      - "AndroidShareIntentDispatcher falls back cleanly to Intent.createChooser() or emits a clear non-blocking notice without crashing"
+
+  - number: 5
+    id: "email-consent-reentrancy-picker-cancel-and-email-pattern-validation-enforced"
+    name: "Email enforces consent gate, re-entrancy lock, clean picker cancel, and email address pattern validation"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "GuidanceScreen hosts the top-right Email button"
+    when:
+      - "Consent is false, taps are repeated while in-flight, Contact Picker is cancelled, or recipient email fails email pattern validation"
+    then:
+      - "Pre-consent blocks all operations; duplicate taps are ignored; picker cancel returns cleanly with zero capture or temp writes; invalid email disables Send with inline validation"

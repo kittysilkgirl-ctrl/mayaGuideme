@@ -1,6 +1,8 @@
 package maya.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
@@ -26,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,11 +55,12 @@ import maya.data.logging.LogcatGuidanceDiagnosticsLogger
 import maya.data.reconcile.SpatialEdgeApiService
 import maya.data.reconcile.SpatialEdgeEndpointConfig
 import maya.data.reconcile.SpatialReconciliationRepositoryImpl
-import maya.data.sendme.AndroidMayaSendMeShareGateway
-import maya.data.sendme.CameraXFrontSnapshotGateway
-import maya.data.sendme.OsmDroidMapSnapshotter
+import maya.data.share.AndroidContactPickerParser
+import maya.data.share.AndroidShareIntentDispatcher
+import maya.data.share.AndroidShareSnapshotCapturer
 import maya.domain.cache.ColdStartCacheSweeper
-import maya.domain.sendme.MayaSendMeChannel
+import maya.domain.share.BuildLocationSharePayloadUseCase
+import maya.domain.share.ShareChannel
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
@@ -64,20 +68,20 @@ import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
 import maya.ui.guidance.GuidanceViewModel
-import maya.ui.guidance.LocalOsmDroidMapSnapshotter
-import maya.ui.guidance.MayaSendMeGateways
+import maya.ui.guidance.HudShareDependencies
+import maya.ui.guidance.LocalShareSnapshotCapturer
 import maya.ui.guidance.dismissAboutSheet
 import maya.ui.guidance.dismissQuotaDialog
 import maya.ui.guidance.onForegroundSessionStarted
-import maya.ui.guidance.onMayaSendMeClick
-import maya.ui.guidance.onMayaSendMeContactPicked
-import maya.ui.guidance.onMayaSendMeDismiss
-import maya.ui.guidance.onMayaSendMeMessageChanged
-import maya.ui.guidance.onMayaSendMeRecipientChanged
-import maya.ui.guidance.onMayaSendMeSend
+import maya.ui.guidance.onHudShareClick
+import maya.ui.guidance.onHudShareConfirmSend
+import maya.ui.guidance.onHudShareContactPicked
+import maya.ui.guidance.onHudShareContactPickerCancelled
+import maya.ui.guidance.onHudShareDismiss
+import maya.ui.guidance.onHudShareRecipientChanged
+import maya.ui.guidance.onHudShareRepickContact
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
-import maya.ui.guidance.rememberMayaSendMeContactPickerLauncher
 import maya.ui.guidance.toggleExactCoordinates
 import maya.ui.onboarding.ByokApiKeysDialog
 import maya.ui.onboarding.OnboardingStep
@@ -89,10 +93,11 @@ import maya.ui.theme.MayaTheme
  * Single-activity entry point for Maya Guide Me.
  *
  * Configures high-contrast dark status bar icons (`isAppearanceLightStatusBars = true`) over the
- * light OSMDroid map, executes cold-start temporary cache cleanup once per process, applies
- * [MayaTheme], enforces the calm sequential [OnboardingStep] state machine (`ConsentRequired ->
- * PermissionRequest -> Ready`) via [OnboardingViewModel], and wires hosted `maya-spatial-edge`
- * reconciliation alongside local sensor providers and zero-permission `MayaSendMe` sharing.
+ * light OSMDroid map, sweeps `cacheDir/share_temp/` strictly on cold start (`DEC-009` / Spec
+ * `DEC-005` — never inside `ActivityResult` callbacks), applies [MayaTheme], enforces the calm
+ * sequential [OnboardingStep] state machine (`ConsentRequired -> PermissionRequest -> Ready`) via
+ * [OnboardingViewModel], and wires hosted `maya-spatial-edge` reconciliation alongside zero-permission
+ * SMS, MMS, and Email HUD sharing.
  */
 class MainActivity : ComponentActivity() {
 
@@ -104,16 +109,15 @@ class MainActivity : ComponentActivity() {
         CameraCaptureService(applicationContext)
     }
 
-    private val mapSnapshotter: OsmDroidMapSnapshotter by lazy {
-        OsmDroidMapSnapshotter()
+    private val shareSnapshotCapturer: AndroidShareSnapshotCapturer by lazy {
+        AndroidShareSnapshotCapturer(
+            appContext = applicationContext,
+            cameraCaptureService = cameraCaptureService
+        )
     }
 
-    private val frontCameraGateway: CameraXFrontSnapshotGateway by lazy {
-        CameraXFrontSnapshotGateway(cameraCaptureService = cameraCaptureService)
-    }
-
-    private val shareGateway: AndroidMayaSendMeShareGateway by lazy {
-        AndroidMayaSendMeShareGateway(appContext = applicationContext)
+    private val shareIntentDispatcher: AndroidShareIntentDispatcher by lazy {
+        AndroidShareIntentDispatcher(appContext = applicationContext)
     }
 
     private val diagnosticsLogger: LogcatGuidanceDiagnosticsLogger by lazy {
@@ -188,17 +192,18 @@ class MainActivity : ComponentActivity() {
                 diagnosticsLogger = diagnosticsLogger
             )
         )
+        val hudShareDeps = HudShareDependencies(
+            buildPayloadUseCase = BuildLocationSharePayloadUseCase(locationProvider = locationProvider),
+            snapshotCapturer = shareSnapshotCapturer,
+            intentDispatcher = shareIntentDispatcher
+        )
         return GuidanceViewModel(
             preferencesStore = preferencesStore,
             cameraCaptureGateway = CameraXSpatialCaptureGateway(cameraCaptureService),
             interactors = GuidanceInteractors(
                 resolveLocationUseCase = resolveUseCase,
                 reconcileLocationUseCase = reconcileUseCase,
-                sendMeGateways = MayaSendMeGateways(
-                    mapSnapshotGateway = mapSnapshotter,
-                    frontCameraGateway = frontCameraGateway,
-                    shareGateway = shareGateway
-                )
+                hudShare = hudShareDeps
             ),
             compassSensorProvider = AndroidCompassSensorProvider(applicationContext),
             networkConnectivityProvider = networkProvider
@@ -227,11 +232,11 @@ class MainActivity : ComponentActivity() {
         )
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
         ColdStartCacheSweeper(applicationContext.cacheDir).sweepColdStartCache()
-        frontCameraGateway.attachLifecycleOwner(this)
-        shareGateway.attachActivity(this)
+        shareSnapshotCapturer.attachHost(activity = this, lifecycleOwner = this)
+        shareIntentDispatcher.attachActivity(this)
 
         setContent {
-            CompositionLocalProvider(LocalOsmDroidMapSnapshotter provides mapSnapshotter) {
+            CompositionLocalProvider(LocalShareSnapshotCapturer provides shareSnapshotCapturer) {
                 MayaTheme {
                     MayaAppRoot(
                         activity = this@MainActivity,
@@ -245,8 +250,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        frontCameraGateway.detachLifecycleOwner(this)
-        shareGateway.detachActivity(this)
+        shareSnapshotCapturer.detachHost(activity = this, lifecycleOwner = this)
+        shareIntentDispatcher.detachActivity(this)
         super.onDestroy()
     }
 }
@@ -368,8 +373,8 @@ private fun StorageErrorDialog(
 
 /**
  * Post-consent host coordinating calm sequential Android runtime permission requests
- * (`CAMERA` + `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION`) without flashing premature
- * permission-denied banners while the system dialog is active.
+ * (`CAMERA` + `ACCESS_FINE_LOCATION` + `ACCESS_COARSE_LOCATION`) and zero-permission Contact
+ * Picker handoffs for top-right SMS, MMS, and Email sharing.
  */
 @Composable
 private fun ConsentedGuidanceHost(
@@ -409,17 +414,18 @@ private fun ConsentedGuidanceHost(
         guidanceViewModel = guidanceViewModel
     )
 
-    val contactPickerLauncher = rememberMayaSendMeContactPickerLauncher(
-        context = activity,
-        onContactPicked = guidanceViewModel::onMayaSendMeContactPicked
+    HudContactPickerHost.ObserveContactPickerEffect(
+        activity = activity,
+        pendingChannel = guidanceState.pendingContactPickChannel,
+        requestNonce = guidanceState.contactPickerRequestNonce,
+        guidanceViewModel = guidanceViewModel
     )
 
     val callbacks = buildGuidanceCallbacks(
         guidanceState = guidanceState,
         guidanceViewModel = guidanceViewModel,
         onOpenByokSettings = onboardingViewModel::openByokSettings,
-        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
-        onPickMayaSendMeContact = contactPickerLauncher
+        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) }
     )
 
     GuidanceScreen(
@@ -429,18 +435,51 @@ private fun ConsentedGuidanceHost(
     )
 }
 
+private object HudContactPickerHost {
+    @Composable
+    fun ObserveContactPickerEffect(
+        activity: ComponentActivity,
+        pendingChannel: ShareChannel?,
+        requestNonce: Long,
+        guidanceViewModel: GuidanceViewModel
+    ) {
+        val currentChannel by rememberUpdatedState(pendingChannel)
+        val launcher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val channel = currentChannel
+            val dataUri = result.data?.data
+            if (result.resultCode == Activity.RESULT_OK && channel != null && dataUri != null) {
+                // One-shot immediate query inside ActivityResult callback — NEVER cache Session URI.
+                val picked = AndroidContactPickerParser.parsePickedContact(activity, channel, dataUri)
+                guidanceViewModel.onHudShareContactPicked(picked?.first, picked?.second.orEmpty())
+            } else {
+                guidanceViewModel.onHudShareContactPickerCancelled()
+            }
+        }
+
+        LaunchedEffect(requestNonce, pendingChannel) {
+            val channel = pendingChannel ?: return@LaunchedEffect
+            try {
+                launcher.launch(AndroidContactPickerParser.createPickerIntent(activity, channel))
+            } catch (_: ActivityNotFoundException) {
+                // Device lacks a Contacts app: open confirmation dialog directly for manual entry.
+                guidanceViewModel.onHudShareContactPicked(displayName = null, destination = "")
+            }
+        }
+    }
+}
+
 @Composable
 private fun buildGuidanceCallbacks(
     guidanceState: maya.ui.guidance.GuidanceUiState,
     guidanceViewModel: GuidanceViewModel,
     onOpenByokSettings: () -> Unit,
-    onRequestPermissions: () -> Unit,
-    onPickMayaSendMeContact: (MayaSendMeChannel) -> Unit
+    onRequestPermissions: () -> Unit
 ): GuidanceScreenCallbacks = remember(
     guidanceViewModel,
     onOpenByokSettings,
     onRequestPermissions,
-    onPickMayaSendMeContact,
     guidanceState
 ) {
     GuidanceScreenCallbacks(
@@ -477,13 +516,11 @@ private fun buildGuidanceCallbacks(
         onToggleExactCoordinates = guidanceViewModel::toggleExactCoordinates,
         onOpenAboutSheet = guidanceViewModel::openAboutSheet,
         onDismissAboutSheet = guidanceViewModel::dismissAboutSheet,
-        onMayaSendMeSmsClick = { guidanceViewModel.onMayaSendMeClick(MayaSendMeChannel.SMS) },
-        onMayaSendMeEmailClick = { guidanceViewModel.onMayaSendMeClick(MayaSendMeChannel.EMAIL) },
-        onMayaSendMeRecipientChanged = guidanceViewModel::onMayaSendMeRecipientChanged,
-        onMayaSendMePickContact = onPickMayaSendMeContact,
-        onMayaSendMeMessageChanged = guidanceViewModel::onMayaSendMeMessageChanged,
-        onMayaSendMeSend = guidanceViewModel::onMayaSendMeSend,
-        onMayaSendMeDismiss = guidanceViewModel::onMayaSendMeDismiss
+        onHudShareClick = guidanceViewModel::onHudShareClick,
+        onHudShareRecipientChanged = guidanceViewModel::onHudShareRecipientChanged,
+        onHudShareRepickContact = guidanceViewModel::onHudShareRepickContact,
+        onHudShareConfirmSend = guidanceViewModel::onHudShareConfirmSend,
+        onHudShareDismiss = guidanceViewModel::onHudShareDismiss
     )
 }
 

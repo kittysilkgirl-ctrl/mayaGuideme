@@ -3,7 +3,7 @@ type: "non-functional-requirements"
 id: "project-non-functional-and-architecture"
 project: "mayaGuideme"
 status: "approved"
-updated_at: "2026-11-24T22:35:00Z"
+updated_at: "2026-12-20T13:15:00Z"
 
 overview:
   name: "Maya, guide me — Project-Level Non-Functional & Architectural Standards"
@@ -76,3 +76,29 @@ reliability_and_self_heal:
 performance_and_battery:
   no_background_polling: "Continuous background GPS tracking and periodic cell polling are strictly prohibited; sensors activate only on launch capture, explicit 'Find Me' tap, or explicit post-consent Panic / Send-a-Friend press."
   payload_budget: "Captured location-resolution frames are downscaled to max 768px single-channel grayscale JPEG (quality 85) on-device before base64 encoding to keep cellular uploads fast on weak mobile connections."
+
+hud_share_permissions_and_manifest:
+  zero_new_dangerous_permissions:
+    declared:
+      - "android.permission.CAMERA"
+      - "android.permission.ACCESS_FINE_LOCATION"
+      - "android.permission.ACCESS_COARSE_LOCATION"
+    prohibited:
+      - "android.permission.READ_CONTACTS — strictly prohibited; use zero-permission scoped system pickers (API 37+ ContactsPickerSessionContract.ACTION_PICK_CONTACTS or API < 37 Intent.ACTION_PICK)."
+      - "android.permission.SEND_SMS — strictly prohibited; interactive smsto: and ACTION_SEND_MULTIPLE handoffs require zero SMS permission."
+  android_11_package_visibility_queries:
+    intents:
+      - "android.intent.action.SENDTO (scheme: smsto)"
+      - "android.intent.action.SENDTO (scheme: mailto)"
+      - "android.intent.action.SEND_MULTIPLE (mimeType: image/jpeg)"
+      - "android.intent.action.SEND (mimeType: text/plain)"
+      - "android.intent.action.PICK (mimeType: vnd.android.cursor.dir/phone_v2)"
+      - "android.intent.action.PICK (mimeType: vnd.android.cursor.dir/email_v2)"
+  file_provider:
+    provider_class: "androidx.core.content.FileProvider"
+    authorities: "${applicationId}.fileprovider"
+    exported: false
+    grant_uri_permissions: true
+    file_paths_xml: "<cache-path name=\"share_temp\" path=\"share_temp/\" />"
+  temp_file_purge_policy:
+    rule: "NEVER delete cacheDir/share_temp/ files inside ActivityResult callbacks (prevents Gmail and Messages background upload races). Sweep cacheDir/share_temp/ strictly on app cold start (app-launch-initial-state.yaml)."

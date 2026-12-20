@@ -117,8 +117,13 @@ class ColdStartCacheSweeper(
 
     companion object {
         const val EPHEMERAL_CAPTURES_DIR = "ephemeral_captures"
-        const val MAYA_SEND_ME_DIR = "maya_send_me"
-        private val EPHEMERAL_SUBDIRECTORIES = listOf(EPHEMERAL_CAPTURES_DIR, MAYA_SEND_ME_DIR)
+        const val SHARE_TEMP_DIR = "share_temp"
+        const val LEGACY_SEND_ME_DIR = "maya_send_me"
+        private val EPHEMERAL_SUBDIRECTORIES = listOf(
+            EPHEMERAL_CAPTURES_DIR,
+            SHARE_TEMP_DIR,
+            LEGACY_SEND_ME_DIR
+        )
         private val EPHEMERAL_PREFIXES = listOf("panic_", "maya_capture_")
 
         @Volatile

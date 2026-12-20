@@ -16,7 +16,8 @@ import maya.domain.reconcile.What3WordsDisplayDecision
 import maya.domain.reconcile.What3WordsFixCandidate
 import maya.domain.reconcile.What3WordsHysteresisPolicy
 import maya.domain.reconcile.What3WordsPrecisionPolicy
-import maya.domain.sendme.MayaSendMeComposerUiState
+import maya.domain.share.ShareChannel
+import maya.domain.share.ShareRecipientDialogUiState
 
 private const val PERCENT_MULTIPLIER = 100f
 private const val MAX_PERCENT = 100
@@ -110,13 +111,26 @@ data class GuidanceUiState(
     val errorDialogMessage: String? = null,
     val quotaDialogUrl: String? = null,
     val quotaReasonDetail: String? = null,
-    val mayaSendMeState: MayaSendMeComposerUiState? = null
+    val pendingContactPickChannel: ShareChannel? = null,
+    val contactPickerRequestNonce: Long = 0L,
+    val shareRecipientDialog: ShareRecipientDialogUiState? = null,
+    val isShareInFlight: Boolean = false,
+    val shareStatusNotice: String? = null
 ) {
     /**
      * True when both Camera and Location runtime permissions are granted for full visual capture.
      */
     val hasRequiredPermissions: Boolean
         get() = hasCameraPermission && hasLocationPermission
+
+    /**
+     * Consent-gated & re-entrancy-locked readiness for the three top-right HUD share triggers.
+     */
+    val isHudShareEnabled: Boolean
+        get() = consentGranted &&
+            !isShareInFlight &&
+            pendingContactPickChannel == null &&
+            shareRecipientDialog == null
 
     /**
      * Non-emergency UI interaction lock: disables Find Me, Camera, & Settings while resolving or reconciling.

@@ -26,13 +26,13 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Instrumented Jetpack Compose UI test for [GuidanceTopOverlay] mapped 1:1 to
- * `.okf/requirements/rc3-thumbnail-and-warmup-polish.yaml` Scenarios 1 & 2:
- * - Verifies `captured_grayscale_thumbnail` renders at `100.dp x 100.dp` cleanly below the
- *   top-right `?` (`About Maya Guide Me`) and `⚙` (`Personal API Keys (Optional)`) button row.
- * - Asserts zero bounding-box overlap between `captured_grayscale_thumbnail` and `?`, `⚙`,
- *   `MethodologyStatusStrip`, or `LocationReadoutCard`.
- * - Asserts `LocationReadoutCard` spans full overlay width (zero `~112.dp` horizontal squeeze).
+ * Instrumented Jetpack Compose UI test for [GuidanceTopOverlay] mapped 1:1 to:
+ * - `.okf/requirements/rc3-thumbnail-and-warmup-polish.yaml` Scenarios 1 & 2
+ * - `.okf/requirements/share-location-sms.yaml`, `share-location-mms.yaml`, and
+ *   `share-location-email.yaml` (`DEC-009` / Spec `DEC-005` Section 2.A):
+ *   Verifies `48.dp` **SMS**, **MMS**, and **Email** buttons sit on a dedicated right-aligned row
+ *   beneath `?` and `⚙` with zero collision against `MethodologyStatusStrip` on `360.dp` screens,
+ *   and are completely hidden when `consentGranted == false`.
  */
 @RunWith(AndroidJUnit4::class)
 class GuidanceTopOverlayComposeTest {
@@ -41,7 +41,7 @@ class GuidanceTopOverlayComposeTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun topRightThumbnailRendersBelowActionButtonsWithZeroOverlapOrHorizontalSqueeze() {
+    fun topRightShareRowAndThumbnailRenderWithZeroOverlapOn360DpScreen() {
         val state = sampleOverlayState(source = LocationSource.HOSTED_RECONCILED)
 
         composeRule.setContent {
@@ -59,12 +59,15 @@ class GuidanceTopOverlayComposeTest {
             }
         }
 
-        val smsNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.MAYA_SEND_ME_SMS_BUTTON)
+        val smsNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_SMS_BUTTON)
             .assertIsDisplayed()
-        val emailNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.MAYA_SEND_ME_EMAIL_BUTTON)
+        val mmsNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_MMS_BUTTON)
             .assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("MayaSendMe via SMS").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("MayaSendMe via Email").assertIsDisplayed()
+        val emailNode = composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_EMAIL_BUTTON)
+            .assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Share location text by SMS").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Share location and photos by MMS").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Share location and photos by Email").assertIsDisplayed()
         val aboutNode = composeRule.onNodeWithContentDescription("About Maya Guide Me")
             .assertIsDisplayed()
         val settingsNode = composeRule.onNodeWithContentDescription("Personal API Keys (Optional)")
@@ -79,6 +82,7 @@ class GuidanceTopOverlayComposeTest {
             .assertIsDisplayed()
 
         val smsBounds = smsNode.fetchSemanticsNode().boundsInRoot
+        val mmsBounds = mmsNode.fetchSemanticsNode().boundsInRoot
         val emailBounds = emailNode.fetchSemanticsNode().boundsInRoot
         val aboutBounds = aboutNode.fetchSemanticsNode().boundsInRoot
         val settingsBounds = settingsNode.fetchSemanticsNode().boundsInRoot
@@ -87,27 +91,54 @@ class GuidanceTopOverlayComposeTest {
         val thumbBounds = thumbNode.fetchSemanticsNode().boundsInRoot
         val readoutBounds = readoutNode.fetchSemanticsNode().boundsInRoot
 
+        val min48Px = with(composeRule.density) { 48.dp.toPx() }
         val expected100Px = with(composeRule.density) { 100.dp.toPx() }
         val sizeTolerancePx = with(composeRule.density) { 2.dp.toPx() }
+
+        for (shareBounds in listOf(smsBounds, mmsBounds, emailBounds)) {
+            assertTrue(shareBounds.width + sizeTolerancePx >= min48Px)
+            assertTrue(shareBounds.height + sizeTolerancePx >= min48Px)
+            assertTrue(shareBounds.top >= aboutBounds.bottom)
+        }
+
         assertTrue(abs(thumbBounds.width - expected100Px) <= sizeTolerancePx)
         assertTrue(abs(thumbBounds.height - expected100Px) <= sizeTolerancePx)
 
-        // All 4 top-right buttons sit strictly right of MethodologyStatusStrip with zero overlap
-        val buttonBoundsList = listOf(smsBounds, emailBounds, aboutBounds, settingsBounds)
-        for (buttonBounds in buttonBoundsList) {
+        val allButtons = listOf(aboutBounds, settingsBounds, smsBounds, mmsBounds, emailBounds)
+        for (buttonBounds in allButtons) {
             assertFalse(hasInteriorOverlap(stripBounds, buttonBounds))
             assertFalse(hasInteriorOverlap(thumbBounds, buttonBounds))
         }
 
-        // Thumbnail sits strictly below all 4 top-right buttons with zero overlap
-        val lowestButtonBottom = buttonBoundsList.maxOf { it.bottom }
+        val lowestButtonBottom = allButtons.maxOf { it.bottom }
         assertTrue(thumbBounds.top >= lowestButtonBottom)
         assertFalse(hasInteriorOverlap(thumbBounds, stripBounds))
         assertFalse(hasInteriorOverlap(thumbBounds, readoutBounds))
 
-        // LocationReadoutCard sits below the thumbnail at full overlay width (no ~112.dp squeeze)
         assertTrue(readoutBounds.top >= thumbBounds.bottom)
         assertTrue(abs(readoutBounds.width - headerRowBounds.width) <= sizeTolerancePx)
+    }
+
+    @Test
+    fun hudShareButtonsAreHiddenBeforeConsentIsGranted() {
+        val unconsented = sampleOverlayState(source = LocationSource.RAW_GPS_FALLBACK)
+            .copy(consentGranted = false)
+
+        composeRule.setContent {
+            MayaTheme {
+                Box(modifier = Modifier.width(360.dp).padding(16.dp)) {
+                    GuidanceTopOverlay(
+                        uiState = unconsented,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_ROW).assertDoesNotExist()
+        composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_SMS_BUTTON).assertDoesNotExist()
+        composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_MMS_BUTTON).assertDoesNotExist()
+        composeRule.onNodeWithTag(GuidanceTopOverlayTags.HUD_SHARE_EMAIL_BUTTON).assertDoesNotExist()
     }
 
     @Test

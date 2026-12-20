@@ -3,7 +3,7 @@ okf_version: "0.1"
 project: "mayaGuideme"
 display_name: "Maya Guide Me"
 status: "active-prototype"
-updated_at: "2026-12-19T19:40:00Z"
+updated_at: "2026-12-20T13:15:00Z"
 source_remote: "gdrive:thinkpad-dev/mayaGuideme/src"
 ---
 
@@ -51,9 +51,11 @@ This `index.md` is the progressive-disclosure entry point for AI collaborators a
 - `.okf/requirements/rc4-gold-honesty-and-opsec-hardening.yaml` — Unified `lat/lon` + `what3words` hidden-by-default location-text toggle (`Show exact location text` / `Hide exact location text`) with auto-rehide, accuracy-gated `what3words` thresholds (`<=10m`, `>10..25m`, `>25m`) + drift hysteresis, geodesic OSMDroid uncertainty circle, masked `FLAG_SECURE` BYOK dialog without plaintext reveal, and server-attested `visual_frame_used` + `reconciliation_mode`.
 - `.okf/concepts/gold-privacy-and-evidence-matrix.md` — Bullet-list code-traced evidence mapping every user-facing privacy, storage, log-allowlist, backup-exclusion, and BYOK TLS routing claim to exact files and tests.
 
-### MayaSendMe Final `0.1.0` Feature Specification (`DEC-007`)
-- `.okf/requirements/maya-send-me.yaml` — Approved final `0.1.0` feature: compact top-right `SMS` (`maya_send_me_sms_button`) and `Email` (`maya_send_me_email_button`) triggers in `GuidanceTopOverlay` alongside `?` and `⚙` with zero overlap against `MethodologyStatusStrip` or the right-aligned `100.dp` thumbnail; captures an immediate hi-res full-tonal Rec. 709 B&W live `OSMDroid` `MapView` snapshot (max `2048px`, JPEG `90`) and hi-res full-tonal Rec. 709 B&W front-camera photo (max `1920px`, JPEG `90`, graceful partial fallback); overwrites passive HUD coordinate hiding (`rc2` Scenario 6 / `rc4` Scenario 1) so `showExactCoordinates` defaults to `true` with auto-rehide removed; opens an editable `"This is where I am."` multi-coordinate composer with zero-permission Contact Picker (`CommonDataKinds.Phone.CONTENT_URI` / `CommonDataKinds.Email.CONTENT_URI`, zero `READ_CONTACTS` or `SEND_SMS`) and cold-start-retained `FileProvider` (`cacheDir/maya_send_me/`) MMS/RCS & Email `ACTION_SEND_MULTIPLE` handoffs.
-- **Superseded Requirements:** `.okf/requirements/send-a-friend-panic-alert.yaml` and `.okf/requirements/emergency-contact-settings.yaml` are marked `status: "superseded"` (`superseded_by: "maya-send-me"`).
+### Top-Right SMS, MMS & Email Share HUD (`DEC-009` / Spec `DEC-005`)
+- `.okf/requirements/share-location-sms.yaml` — Consent-gated `48.dp` top-right **SMS** HUD button: zero-permission Phone Contact Picker (API 37+ `ContactsPickerSessionContract.ACTION_PICK_CONTACTS` or API < 37 `Intent.ACTION_PICK`), `ShareRecipientConfirmDialog` with dialable phone validation, `BuildLocationSharePayloadUseCase` (`<= 4000ms` GPS timeout), and text-only `smsto:` handoff with zero camera capture or temp writes.
+- `.okf/requirements/share-location-mms.yaml` — Consent-gated `48.dp` top-right **MMS** HUD button: zero-permission Phone Contact Picker, `ShareRecipientConfirmDialog`, 768px carrier-budgeted `<= 300 KB` combined B&W high-pass front-camera & `MapView` snapshots (`PixelCopy` with `Canvas` fallback) in `cacheDir/share_temp/`, and `FileProvider` + `ClipData` `ACTION_SEND_MULTIPLE` handoff.
+- `.okf/requirements/share-location-email.yaml` — Consent-gated `48.dp` top-right **Email** HUD button: zero-permission Email Contact Picker, `ShareRecipientConfirmDialog` with email pattern validation, 1080px (`< 2160px`) Q88 B&W high-pass front-camera & `MapView` snapshots in `cacheDir/share_temp/`, and email-scoped `ACTION_SEND_MULTIPLE` handoff.
+- **Superseded Requirements:** `.okf/requirements/maya-send-me.yaml`, `.okf/requirements/send-a-friend-panic-alert.yaml`, and `.okf/requirements/emergency-contact-settings.yaml` are marked `status: "superseded"` (retaining default-visible `showExactCoordinates = true` on the passive HUD).
 
 ## Current Milestone Snapshot (2026-11-24)
 - **Implemented:** CameraX `ImageCapture` service (`CameraCaptureService`), upright bitmap rotation with safe `ImageProxy` closing, `MainActivity` Compose UI with runtime `CAMERA` permission handling, `"Location"` trigger button, and prototype top-end floating landmark preview `Card` (`140.dp x 180.dp`, to be replaced by `100.dp x 100.dp` grayscale thumbnail).

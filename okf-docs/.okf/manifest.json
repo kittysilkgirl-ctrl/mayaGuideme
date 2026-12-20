@@ -13,7 +13,7 @@
     "drive_src_remote": "gdrive:thinkpad-dev/mayaGuideme/src",
     "drive_okf_remote": "gdrive:thinkpad-dev/mayaGuideme/okf"
   },
-  "generated_at": "2026-12-19T19:40:00Z",
+  "generated_at": "2026-12-20T13:15:00Z",
   "entry_point": "index.md",
   "concepts": [
     {
@@ -62,8 +62,8 @@
       "id": "gold-privacy-and-evidence-matrix",
       "path": ".okf/concepts/gold-privacy-and-evidence-matrix.md",
       "priority": "critical",
-      "updated_at": "2026-12-17T00:50:00Z",
-      "summary": "Code-traced Gold-review privacy, storage, structured-logging, backup-exclusion, and BYOK TLS routing evidence list."
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Code-traced Gold-review privacy, storage, structured-logging, backup-exclusion, zero-permission HUD sharing, and BYOK TLS routing evidence list."
     }
   ],
   "requirements": [
@@ -73,8 +73,8 @@
       "type": "non-functional-requirements",
       "status": "approved",
       "priority": "critical",
-      "updated_at": "2026-11-24T22:35:00Z",
-      "summary": "Clean Architecture + MVVM + UDF, pinned OSMDroid map standard, Maya brand palette, DataStore + Tink Keystore security with Auto Backup exclusions, cold-start FileProvider retention, panic consent gate & UI-lock exemption."
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Clean Architecture + MVVM + UDF, pinned OSMDroid map standard, Maya brand palette, DataStore + Tink Keystore security with Auto Backup exclusions, HUD share permissions/manifest/FileProvider contract (cacheDir/share_temp/ cold-start sweep, zero READ_CONTACTS or SEND_SMS), and consent gate."
     },
     {
       "id": "first-run-consent-and-api-keys",
@@ -117,20 +117,20 @@
       "path": ".okf/requirements/emergency-contact-settings.yaml",
       "type": "requirement",
       "status": "superseded",
-      "superseded_by": "maya-send-me",
+      "superseded_by": "share-location-sms",
       "priority": "low",
-      "updated_at": "2026-12-19T19:40:00Z",
-      "summary": "Superseded by maya-send-me (DEC-007). Previously specified Material 3 emergency contact settings dialog with Tink persistence."
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Superseded by share-location-{sms,mms,email}. Previously specified Material 3 emergency contact settings dialog with Tink persistence."
     },
     {
       "id": "send-a-friend-panic-alert",
       "path": ".okf/requirements/send-a-friend-panic-alert.yaml",
       "type": "requirement",
       "status": "superseded",
-      "superseded_by": "maya-send-me",
+      "superseded_by": "share-location-sms",
       "priority": "low",
-      "updated_at": "2026-12-19T19:40:00Z",
-      "summary": "Superseded by maya-send-me (DEC-007). Previously specified silent background SmsManager (SEND_SMS) panic dispatch."
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Superseded by share-location-{sms,mms,email}. Previously specified silent background SmsManager (SEND_SMS) panic dispatch."
     },
     {
       "id": "pre-launch-free-keys-byok-and-release-branch",
@@ -172,10 +172,38 @@
       "id": "maya-send-me",
       "path": ".okf/requirements/maya-send-me.yaml",
       "type": "requirement",
+      "status": "superseded",
+      "superseded_by": "share-location-sms",
+      "priority": "low",
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Superseded by share-location-sms, share-location-mms, and share-location-email (DEC-009 / Spec DEC-005); ShowExactCoordinates=true default preserved."
+    },
+    {
+      "id": "share-location-sms",
+      "path": ".okf/requirements/share-location-sms.yaml",
+      "type": "requirement",
       "status": "approved",
       "priority": "critical",
-      "updated_at": "2026-12-19T19:40:00Z",
-      "summary": "Final 0.1.0 completion feature (DEC-007): top-right SMS & Email triggers alongside ?/⚙ capturing hi-res full-tonal Rec. 709 B&W OSMDroid map snapshot (max 2048px, JPEG 90) + front-camera photo (max 1920px, JPEG 90), showExactCoordinates=true default without auto-rehide, editable 'This is where I am.' multi-coordinate composer, zero-permission Contact Picker, and cold-start-retained FileProvider MMS/RCS & Email ACTION_SEND_MULTIPLE handoffs; supersedes send-a-friend-panic-alert and emergency-contact-settings."
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Consent-gated 48.dp top-right SMS HUD button: zero-permission Phone Contact Picker (API 37+ ContactsPickerSessionContract / API < 37 ACTION_PICK), ShareRecipientConfirmDialog with dialable validation, BuildLocationSharePayloadUseCase (<= 4000ms GPS timeout), and text-only smsto: handoff with zero image capture."
+    },
+    {
+      "id": "share-location-mms",
+      "path": ".okf/requirements/share-location-mms.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "critical",
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Consent-gated 48.dp top-right MMS HUD button: zero-permission Phone Contact Picker, ShareRecipientConfirmDialog, 768px carrier-budgeted <= 300 KB combined B&W high-pass front-camera & MapView JPEGs in cacheDir/share_temp/, FileProvider + ClipData ACTION_SEND_MULTIPLE handoff, and cold-start sweep."
+    },
+    {
+      "id": "share-location-email",
+      "path": ".okf/requirements/share-location-email.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "critical",
+      "updated_at": "2026-12-20T13:15:00Z",
+      "summary": "Consent-gated 48.dp top-right Email HUD button: zero-permission Email Contact Picker, ShareRecipientConfirmDialog with email pattern validation, 1080px (< 2160px) Q88 B&W high-pass front-camera & MapView JPEGs in cacheDir/share_temp/, and email-scoped ACTION_SEND_MULTIPLE handoff."
     }
   ],
   "notes": [

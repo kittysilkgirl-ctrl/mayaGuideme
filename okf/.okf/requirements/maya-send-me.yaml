@@ -2,8 +2,12 @@ okf_version: "0.1"
 type: "requirement"
 id: "maya-send-me"
 project: "mayaGuideme"
-status: "approved"
-updated_at: "2026-12-19T19:40:00Z"
+status: "superseded"
+superseded_by:
+  - "share-location-sms"
+  - "share-location-mms"
+  - "share-location-email"
+updated_at: "2026-12-20T13:15:00Z"
 
 feature:
   name: "MayaSendMe — Top-Right SMS & Email Hi-Res B&W Map + Front-Camera & Multi-Coordinate Share"

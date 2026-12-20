@@ -1,0 +1,119 @@
+okf_version: "0.1"
+type: "requirement"
+id: "share-location-sms"
+project: "mayaGuideme"
+status: "approved"
+updated_at: "2026-12-20T13:15:00Z"
+
+feature:
+  name: "Top-Right HUD Share Location via SMS (Text-Only Spatial Telemetry)"
+  description: >
+    Provides a consent-gated 48.dp Material 3 SMS icon button in the top-right
+    HUD share row on GuidanceScreen directly beneath '?' and '⚙'. Launches
+    Android's zero-permission Phone Contact Picker (API 37+
+    ContactsPickerSessionContract or API < 37 ACTION_PICK), confirms or edits
+    the dialable phone number in ShareRecipientConfirmDialog, assembles all
+    available spatial telemetry (GPS coordinates + accuracy radius with <= 4000ms
+    timeout, IMU compass heading, accuracy-gated what3words, OpenStreetMap link,
+    and nearby POIs with explicit offline/unavailable labels), and dispatches a
+    text-only smsto: intent with zero camera capture, zero MapView snapshot, and
+    zero temporary file writes.
+
+context:
+  application_state: "consented-and-running"
+  role: "application user"
+  target_release: "0.1.0"
+  supersedes:
+    - "maya-send-me"
+    - "send-a-friend-panic-alert"
+    - "emergency-contact-settings"
+
+scenarios:
+  - number: 1
+    id: "sms-share-picks-phone-confirms-and-dispatches-text-only-smsto"
+    name: "Tapping top-right SMS picks phone contact, confirms recipient, and launches text-only smsto: with zero image capture"
+    status: "implemented"
+    given:
+      - "consent_granted == true in SecurePreferencesStore"
+      - "GuidanceScreen is active with GPS, compass, what3words, and nearby POI telemetry"
+    when:
+      - "The user taps 'Share location text by SMS' in the top-right HUD share group"
+      - "The user selects a contact phone number via the zero-permission Contact Picker and taps Send in ShareRecipientConfirmDialog"
+    then:
+      - "Zero camera capture, zero MapView snapshot, and zero cacheDir/share_temp/ writes occur"
+      - "BuildLocationSharePayloadUseCase formats GPS lat/lon + accuracy radius, compass heading, what3words, clickable OpenStreetMap URL, and nearby POIs"
+      - "AndroidShareIntentDispatcher launches ACTION_SENDTO smsto: pre-populated with the confirmed phone number and sms_body"
+
+  - number: 2
+    id: "sms-share-blocked-when-consent-not-granted"
+    name: "SMS share icon is hidden or disabled and completely blocked before telemetry consent"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "consent_granted == false in SecurePreferencesStore"
+    when:
+      - "GuidanceScreen renders or an SMS share action is invoked"
+    then:
+      - "All three HUD share icons are hidden or disabled and non-interactive"
+      - "Zero contact picker, GPS, camera, or intent operations execute"
+
+  - number: 3
+    id: "sms-share-reentrancy-lock-ignores-duplicate-taps"
+    name: "Rapid repeated taps on SMS icon or Send button are ignored while a share job is active"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "consent_granted == true and a share capture or dispatch job is already active in GuidanceUiState"
+    when:
+      - "The user rapidly taps SMS, MMS, Email, or Send again"
+    then:
+      - "Duplicate invocations are ignored by the GuidanceUiState UDF re-entrancy lock"
+
+  - number: 4
+    id: "sms-contact-picker-cancelled-returns-cleanly-to-map"
+    name: "Cancelling the Contact Picker returns cleanly to the map with zero error dialog and zero capture"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "The user tapped 'Share location text by SMS' and the system Contact Picker opened"
+    when:
+      - "The user cancels or backs out of the Contact Picker"
+    then:
+      - "GuidanceScreen returns cleanly to the map with zero error dialog, zero capture, and zero temp file writes"
+
+  - number: 5
+    id: "sms-blank-or-invalid-phone-disables-send-with-inline-validation"
+    name: "Blank or non-dialable phone number disables Send with inline validation and allows manual edit or re-pick"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "ShareRecipientConfirmDialog is open for SMS"
+    when:
+      - "The phone field is blank or contains no valid dialable phone number"
+    then:
+      - "Send is disabled with an inline validation prompt while allowing manual entry or re-picking from contacts"
+
+  - number: 6
+    id: "sms-offline-or-missing-gps-formats-explicit-unavailable-labels-within-4s"
+    name: "Offline telemetry or missing GPS fix within 4000ms labels missing fields explicitly without crashing"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "The device is offline without what3words/POIs, or location permission is revoked / GPS times out at <= 4000ms"
+    when:
+      - "BuildLocationSharePayloadUseCase assembles the SMS text summary"
+    then:
+      - "Location fetch enforces a strict <= 4000ms timeout"
+      - "Missing fields are explicitly labeled (such as 'GPS: unavailable' and 'what3words: unavailable offline') while preserving compass heading or last known label"
+
+  - number: 7
+    id: "sms-no-sms-app-installed-falls-back-cleanly"
+    name: "Missing SMS app (ActivityNotFoundException) falls back to ACTION_SEND text/plain chooser or clipboard notice"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "No installed app handles ACTION_SENDTO smsto: on the device"
+    when:
+      - "The user confirms Send for SMS"
+    then:
+      - "AndroidShareIntentDispatcher catches ActivityNotFoundException cleanly and falls back to Intent.createChooser(ACTION_SEND text/plain) or clipboard copy with a non-blocking status notice"

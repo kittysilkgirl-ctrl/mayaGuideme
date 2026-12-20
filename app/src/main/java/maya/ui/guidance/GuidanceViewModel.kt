@@ -35,7 +35,7 @@ data class GuidanceInteractors(
     val resolveLocationUseCase: ResolveGuidanceLocationUseCase,
     val reconcileLocationUseCase: ReconcileLocationUseCase? = null,
     val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() },
-    val sendMeGateways: MayaSendMeGateways = MayaSendMeGateways()
+    val hudShare: HudShareDependencies = HudShareDependencies()
 )
 
 private data class ObservedPreferences(
@@ -106,12 +106,10 @@ class GuidanceViewModel(
         )
     }
 
-    internal val mayaSendMeCoordinator: MayaSendMeCoordinator by lazy {
-        MayaSendMeCoordinator(
+    internal val hudShareCoordinator: HudShareCoordinator by lazy {
+        HudShareCoordinator(
             scope = scope,
-            resolveLocationUseCase = interactors.resolveLocationUseCase,
-            gateways = interactors.sendMeGateways,
-            quotaClock = interactors.quotaClock,
+            dependencies = interactors.hudShare,
             stateFlow = mutableUiState
         )
     }
@@ -162,7 +160,7 @@ class GuidanceViewModel(
                     edgeWarmUpSession.maybeWarmUp(consentGranted = true)
                 } else {
                     edgeWarmUpSession.reset()
-                    mayaSendMeCoordinator.cancelAndReset()
+                    hudShareCoordinator.cancelAndReset()
                     compassJob?.cancel()
                     compassJob = null
                     gpsAnchorJob?.cancel()

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path
-        name="maya_send_me"
-        path="maya_send_me/" />
+        name="share_temp"
+        path="share_temp/" />
 </paths>
