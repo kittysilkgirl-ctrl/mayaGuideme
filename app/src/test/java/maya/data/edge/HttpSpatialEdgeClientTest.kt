@@ -28,13 +28,14 @@ import org.junit.Test
 
 /**
  * TDD unit tests for [HttpSpatialEdgeClient], [GeminiEndpointRouter], and [GoogleApiErrorParser]
- * covering Enterprise `AQ.` Vertex AI routing, `AIza` Google AI Studio routing, custom edge proxy
- * routing, header hygiene (`x-goog-api-key` only), HTTP 401/403/429 error diagnostics, and timeouts.
+ * covering opaque `AQ.` and `AIza` Google AI Studio routing, custom edge proxy routing,
+ * header hygiene (`x-goog-api-key` only, stripping any `Authorization: Bearer`), HTTP 401/403/429
+ * error diagnostics, and timeouts.
  */
 class HttpSpatialEdgeClientTest {
 
     @Test
-    fun `routes AQ enterprise key to Vertex AI Express with x-goog-api-key header`() = runBlocking {
+    fun `routes AQ auth key as opaque trimmed string to AI Studio`() = runBlocking {
         // Given
         val fakeHttp = RecordingCallFactory { request ->
             jsonResponse(
@@ -66,7 +67,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "vtx-stub-enterprise-key-123",
+            geminiApiKey = "  AQ.stub-studio-auth-key-123  ",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -74,12 +75,12 @@ class HttpSpatialEdgeClientTest {
         // Then
         val recorded = fakeHttp.requests.single()
         assertEquals(
-            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
             recorded.url.toString()
         )
-        assertEquals("vtx-stub-enterprise-key-123", recorded.header("x-goog-api-key"))
+        assertEquals("AQ.stub-studio-auth-key-123", recorded.header("x-goog-api-key"))
         assertNull(recorded.header("Authorization"))
-        assertFalse(recorded.url.toString().contains("vtx-stub-enterprise-key-123"))
+        assertFalse(recorded.url.toString().contains("AQ.stub-studio-auth-key-123"))
 
         val bodyText = recorded.readBodyUtf8()
         assertTrue(bodyText.contains("\"role\":\"user\""))
@@ -90,6 +91,62 @@ class HttpSpatialEdgeClientTest {
         assertEquals("Broad Street, Oxford", location.streetAddress)
         assertEquals("51.75200, -1.25770", location.latLonDisplay)
         assertEquals(ResolutionSource.VISUAL_AND_TELEMETRY_FUSION, location.resolutionSource)
+    }
+
+    @Test
+    fun `strips Authorization Bearer header on outbound Google AI Studio AQ key request`() = runBlocking {
+        // Given: an OkHttpClient whose application interceptor injects a stale Authorization Bearer header,
+        // plus an inner mock terminal interceptor returning 200 OK
+        val staleBearerRequest = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+            .header("x-goog-api-key", "AQ.stub-gateway-key-99")
+            .header("Authorization", "Bearer stale-gateway-token")
+            .build()
+
+        val stripped = HttpSpatialEdgeClient.stripAuthorizationHeader(staleBearerRequest)
+        assertEquals("AQ.stub-gateway-key-99", stripped.header("x-goog-api-key"))
+        assertNull(stripped.header("Authorization"))
+
+        // And end-to-end via HttpSpatialEdgeClient with a Call.Factory whose inner Call mutates headers
+        val observedRequests = mutableListOf<Request>()
+        val authInjectingClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val withBearer = chain.request().newBuilder()
+                    .header("Authorization", "Bearer stale-gateway-token")
+                    .build()
+                val cleaned = HttpSpatialEdgeClient.stripAuthorizationHeader(withBearer)
+                observedRequests += cleaned
+                jsonResponse(
+                    request = cleaned,
+                    code = 200,
+                    body = """
+                        {"candidates":[{"content":{"parts":[
+                          {"text":"{\"street_address\":\"Cornmarket Street\"}"}
+                        ]}}]}
+                    """.trimIndent()
+                )
+            }
+            .build()
+        val client = HttpSpatialEdgeClient(
+            callFactory = authInjectingClient,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        // When
+        val result = client.resolveLocation(
+            payload = validPayload(),
+            geminiApiKey = "AQ.stub-gateway-key-99",
+            what3wordsApiKey = null,
+            consentGranted = true
+        )
+
+        // Then
+        assertTrue(result is GuidanceResult.Success)
+        assertEquals(1, (client.directGeminiCallFactory as OkHttpClient).networkInterceptors.size)
+        val wireRequest = observedRequests.single()
+        assertEquals("generativelanguage.googleapis.com", wireRequest.url.host)
+        assertEquals("AQ.stub-gateway-key-99", wireRequest.header("x-goog-api-key"))
+        assertNull(wireRequest.header("Authorization"))
     }
 
     @Test
@@ -140,7 +197,7 @@ class HttpSpatialEdgeClientTest {
     }
 
     @Test
-    fun `does not reject custom non-AIza enterprise keys and routes to Vertex AI surface`() = runBlocking {
+    fun `routes arbitrary opaque Gemini key to Google AI Studio without prefix checks`() = runBlocking {
         // Given
         val fakeHttp = RecordingCallFactory { request ->
             jsonResponse(
@@ -157,14 +214,14 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "ENT-custom-vertex-token-42",
+            geminiApiKey = "ENT-custom-opaque-token-42",
             what3wordsApiKey = null,
             consentGranted = true
         )
 
         // Then
-        assertEquals("aiplatform.googleapis.com", fakeHttp.requests.single().url.host)
-        assertEquals("ENT-custom-vertex-token-42", fakeHttp.requests.single().header("x-goog-api-key"))
+        assertEquals("generativelanguage.googleapis.com", fakeHttp.requests.single().url.host)
+        assertEquals("ENT-custom-opaque-token-42", fakeHttp.requests.single().header("x-goog-api-key"))
         assertTrue(result is GuidanceResult.Success)
     }
 
@@ -205,7 +262,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "vtx-stub-enterprise-key",
+            geminiApiKey = "AQ.stub-studio-key",
             what3wordsApiKey = "w3w-secret",
             consentGranted = true
         )
@@ -217,7 +274,7 @@ class HttpSpatialEdgeClientTest {
             recorded.url.toString()
         )
         assertEquals("true", recorded.header("X-Consent-Granted"))
-        assertEquals("vtx-stub-enterprise-key", recorded.header("X-Gemini-Api-Key"))
+        assertEquals("AQ.stub-studio-key", recorded.header("X-Gemini-Api-Key"))
         assertEquals("w3w-secret", recorded.header("X-What3Words-Api-Key"))
         assertTrue(result is GuidanceResult.Success)
         val resolved = (result as GuidanceResult.Success<ResolvedLocation>).value
@@ -237,7 +294,7 @@ class HttpSpatialEdgeClientTest {
                     {
                       "error": {
                         "code": 403,
-                        "message": "Requests to this API aiplatform.googleapis.com method are blocked for vtx-stub-999",
+                        "message": "Requests to this API generativelanguage.googleapis.com method are blocked for AQ.stub-999",
                         "status": "PERMISSION_DENIED",
                         "details": [
                           {
@@ -260,7 +317,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "vtx-stub-999",
+            geminiApiKey = "AQ.stub-999",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -268,7 +325,7 @@ class HttpSpatialEdgeClientTest {
         // Then
         val expected = GuidanceError.ApiKeyRejected(
             httpStatus = 403,
-            host = "aiplatform.googleapis.com",
+            host = "generativelanguage.googleapis.com",
             googleStatus = "PERMISSION_DENIED",
             googleReason = "API_KEY_SERVICE_BLOCKED"
         )
@@ -302,7 +359,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "vtx-stub-invalid",
+            geminiApiKey = "AQ.stub-invalid",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -311,7 +368,7 @@ class HttpSpatialEdgeClientTest {
         assertTrue((result as GuidanceResult.Failure).error is GuidanceError.ApiKeyRejected)
         val rejected = result.error as GuidanceError.ApiKeyRejected
         assertEquals(401, rejected.httpStatus)
-        assertEquals("aiplatform.googleapis.com", rejected.host)
+        assertEquals("generativelanguage.googleapis.com", rejected.host)
         assertEquals("UNAUTHENTICATED", rejected.googleStatus)
     }
 
@@ -341,7 +398,7 @@ class HttpSpatialEdgeClientTest {
         // When
         val result = client.resolveLocation(
             payload = validPayload(),
-            geminiApiKey = "vtx-stub-quota",
+            geminiApiKey = "AQ.stub-quota",
             what3wordsApiKey = null,
             consentGranted = true
         )
@@ -350,7 +407,7 @@ class HttpSpatialEdgeClientTest {
         assertTrue((result as GuidanceResult.Failure).error is GuidanceError.EdgeQuotaExceeded)
         val quota = result.error as GuidanceError.EdgeQuotaExceeded
         assertEquals(429, quota.httpStatus)
-        assertEquals("aiplatform.googleapis.com", quota.host)
+        assertEquals("generativelanguage.googleapis.com", quota.host)
         assertEquals("RESOURCE_EXHAUSTED", quota.googleReason)
     }
 
@@ -367,16 +424,16 @@ class HttpSpatialEdgeClientTest {
         )
 
         // When
-        val timeoutResult = timeoutClient.resolveLocation(validPayload(), "vtx-stub-1", null, true)
-        val unreachableResult = offlineClient.resolveLocation(validPayload(), "vtx-stub-1", null, true)
+        val timeoutResult = timeoutClient.resolveLocation(validPayload(), "AQ.stub-1", null, true)
+        val unreachableResult = offlineClient.resolveLocation(validPayload(), "AQ.stub-1", null, true)
 
         // Then
         assertEquals(
-            GuidanceResult.Failure(GuidanceError.NetworkTimeout("aiplatform.googleapis.com")),
+            GuidanceResult.Failure(GuidanceError.NetworkTimeout("generativelanguage.googleapis.com")),
             timeoutResult
         )
         assertEquals(
-            GuidanceResult.Failure(GuidanceError.EdgeUnreachable("aiplatform.googleapis.com")),
+            GuidanceResult.Failure(GuidanceError.EdgeUnreachable("generativelanguage.googleapis.com")),
             unreachableResult
         )
     }
@@ -392,7 +449,7 @@ class HttpSpatialEdgeClientTest {
         )
 
         // When
-        val noConsent = client.resolveLocation(validPayload(), "vtx-stub-1", null, consentGranted = false)
+        val noConsent = client.resolveLocation(validPayload(), "AQ.stub-1", null, consentGranted = false)
         val unconfigured = client.resolveLocation(validPayload(), geminiApiKey = "  ", what3wordsApiKey = null, true)
 
         // Then

@@ -18,6 +18,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    GEMINI_API_KEY: str = Field(default="")
     GEMINI_FREE_TIER_API_KEY: str = Field(default="")
     WHAT3WORDS_FREE_TIER_API_KEY: str = Field(default="")
     EDGE_FREE_TIER_ENABLED: bool = Field(default=True)

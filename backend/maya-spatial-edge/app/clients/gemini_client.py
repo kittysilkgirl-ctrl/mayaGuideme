@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+import httpx
 from google import genai
 from google.genai import types
 
@@ -22,6 +23,18 @@ from app.schemas import (
 )
 
 logger = logging.getLogger("maya_spatial_edge.gemini")
+
+_GOOGLE_AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/"
+
+
+def _strip_authorization_header(request: httpx.Request) -> None:
+    """Strip any Authorization: Bearer header so AI Studio receives only x-goog-api-key."""
+    request.headers.pop("authorization", None)
+
+
+async def _async_strip_authorization_header(request: httpx.Request) -> None:
+    """Async variant stripping any Authorization header on outbound AI Studio requests."""
+    request.headers.pop("authorization", None)
 
 
 class SpatialQuotaHttpError(Exception):
@@ -230,7 +243,7 @@ class GeminiSpatialClient:
         if self._shared_client is not None:
             return self._shared_client
         if not self._api_key:
-            raise RuntimeError("GEMINI_FREE_TIER_API_KEY is not configured")
+            raise RuntimeError("GEMINI_API_KEY is not configured")
         if self._client_factory is not None:
             self._shared_client = self._client_factory(self._api_key)
         else:
@@ -239,10 +252,18 @@ class GeminiSpatialClient:
 
     @staticmethod
     def _create_sdk_client(raw_key: str) -> Any:
-        use_vertex = raw_key.startswith("AQ.")
+        trimmed_key = raw_key.strip()
         return genai.Client(
-            vertexai=use_vertex,
-            api_key=raw_key,
+            vertexai=False,
+            api_key=trimmed_key,
+            http_options=types.HttpOptions(
+                base_url=_GOOGLE_AI_STUDIO_BASE_URL,
+                api_version="v1beta",
+                client_args={"event_hooks": {"request": [_strip_authorization_header]}},
+                async_client_args={
+                    "event_hooks": {"request": [_async_strip_authorization_header]}
+                },
+            ),
         )
 
     async def reconcile(
@@ -256,19 +277,6 @@ class GeminiSpatialClient:
         Executes grounded spatial reconciliation against Gemini using structured JSON output.
         Raises SpatialQuotaHttpError on classified 401/429 quota/key responses.
         """
-        trimmed_override = (api_key_override or "").strip()
-        if scope == "USER_BYOK" and trimmed_override.startswith("AQ."):
-            raise SpatialQuotaHttpError(
-                http_status=401,
-                dto=SpatialReconcileQuotaErrorDto(
-                    error_code="USER_BYOK_INVALID",
-                    exhausted_service="GEMINI_SPATIAL",
-                    exhausted_scope="USER_BYOK",
-                    retryable=False,
-                    resupply_window_hours=None,
-                ),
-            )
-
         prompt_text = self._build_grounding_prompt(request, osm_candidates)
         parts: list[Any] = [types.Part.from_text(text=prompt_text)]
 

@@ -1,6 +1,9 @@
 package maya.ui.guidance
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -12,7 +15,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
+import kotlin.math.hypot
 import maya.data.share.AndroidShareSnapshotCapturer
+import maya.domain.spatial.MapCameraAction
+import maya.domain.spatial.MapCameraFollowController
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
@@ -25,17 +31,20 @@ import org.osmdroid.views.MapView
  */
 val LocalShareSnapshotCapturer = staticCompositionLocalOf<AndroidShareSnapshotCapturer?> { null }
 
+/**
+ * Measured overlay safe-area geometry in root pixels for vertical OSMDroid camera centering
+ * (`MAP-01`, `MAP-02`).
+ */
+data class MapViewportSafeArea(
+    val offsetYPx: Int = 0,
+    val topOverlayBottomPx: Float = 0f,
+    val bottomOverlayTopPx: Float = 0f
+)
+
 private const val NEUTRAL_INITIAL_ZOOM = 3.0
 private const val STREET_LEVEL_ZOOM = 17.0
 private const val OSMDROID_CACHE_DIR = "osmdroid"
 private const val OSMDROID_TILES_DIR = "tiles"
-
-/**
- * Configures OSMDroid's required OpenStreetMap `userAgentValue` and app-private cache paths
- * before any [MapView] is inflated so zero external storage permissions are required.
- *
- * Hardware/UI-verified on Pixel 8 Pro.
- */
 private const val OSMDROID_USER_AGENT = "MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)"
 
 private fun configureOsmDroid(context: Context) {
@@ -48,42 +57,64 @@ private fun configureOsmDroid(context: Context) {
     config.osmdroidTileCache = tileCache
 }
 
+@SuppressLint("ClickableViewAccessibility")
 private fun createOsmMapHolder(context: Context): OsmMapHolder {
     configureOsmDroid(context)
     val density = context.resources.displayMetrics.density
-    val uncertaintyOverlay = MayaUncertaintyCircleOverlay(density)
+    val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    val boundingBoxOverlay = MayaAccuracyBoundingBoxOverlay()
     val waypointsOverlay = MayaWaypointsOverlay(density)
     val markerOverlay = MayaCrossMarkerOverlay(density)
+    val followController = MapCameraFollowController()
+    var downX = 0f
+    var downY = 0f
+
     val mapView = MapView(context).apply {
         setTileSource(TileSourceFactory.MAPNIK)
         setMultiTouchControls(true)
         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
         controller.setZoom(NEUTRAL_INITIAL_ZOOM)
         controller.setCenter(GeoPoint(0.0, 0.0))
-        overlays.add(uncertaintyOverlay)
+        overlays.add(boundingBoxOverlay)
         overlays.add(waypointsOverlay)
         overlays.add(markerOverlay)
+        setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> followController.onUserManuallyPanned()
+                MotionEvent.ACTION_MOVE -> {
+                    if (hypot(event.x - downX, event.y - downY) > touchSlop) {
+                        followController.onUserManuallyPanned()
+                    }
+                }
+            }
+            false
+        }
     }
     return OsmMapHolder(
         mapView = mapView,
-        uncertaintyOverlay = uncertaintyOverlay,
+        boundingBoxOverlay = boundingBoxOverlay,
         waypointsOverlay = waypointsOverlay,
-        markerOverlay = markerOverlay
+        markerOverlay = markerOverlay,
+        followController = followController
     )
 }
 
 /**
  * Compose host for pinned OSMDroid `6.1.20` [MapView] with explicit [LifecycleEventObserver]
- * forwarding, immediate street-level centering (`zoom 17.0`) whenever location or
- * `mapCenterTrigger` updates, offline tile resilience, comparable waypoint markers (`#F48FB1`),
+ * forwarding, safe-area vertical centering (`setMapCenterOffset`) below the top HUD card without
+ * fighting manual user panning, geodesic `2R x 2R` hairline accuracy bounding box with outer
+ * dimmed scrim (`>= 2.0` m), offline tile resilience, comparable waypoint markers (`#F48FB1`),
  * and custom Canvas `'X'` marker (`#E91E63`).
- *
- * Hardware/UI-verified on Pixel 8 Pro.
  */
 @Composable
 fun OsmDroidMapHost(
     uiState: GuidanceUiState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    safeArea: MapViewportSafeArea = MapViewportSafeArea()
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -111,39 +142,70 @@ fun OsmDroidMapHost(
         factory = { mapHolder.mapView },
         modifier = modifier,
         update = { mapView ->
-            mapView.setUseDataConnection(!uiState.isOffline)
-            mapView.setMultiTouchControls(true)
-
-            val targetPoint = uiState.resolvedLocation?.let { GeoPoint(it.latitude, it.longitude) }
-            val accuracyMeters = uiState.reconciledFix?.accuracyMeters?.toDouble()
-                ?: uiState.resolvedLocation?.confidenceMeters
-            val previousPoint = mapHolder.markerOverlay.location
-            mapHolder.uncertaintyOverlay.center = targetPoint
-            mapHolder.uncertaintyOverlay.accuracyMeters = accuracyMeters
-            mapHolder.markerOverlay.location = targetPoint
-            mapHolder.waypointsOverlay.primaryLocation = targetPoint
-            mapHolder.waypointsOverlay.waypoints = uiState.comparableWaypoints
-
-            if (targetPoint != null &&
-                (targetPoint != previousPoint || uiState.mapCenterTrigger != mapHolder.lastCenteredTrigger)
-            ) {
-                mapHolder.lastCenteredTrigger = uiState.mapCenterTrigger
-                mapView.controller.setZoom(STREET_LEVEL_ZOOM)
-                if (previousPoint == null) {
-                    mapView.controller.setCenter(targetPoint)
-                } else {
-                    mapView.controller.animateTo(targetPoint)
-                }
-            }
-            mapView.invalidate()
+            updateMapView(
+                mapHolder = mapHolder,
+                mapView = mapView,
+                uiState = uiState,
+                safeArea = safeArea
+            )
         }
     )
 }
 
+private fun updateMapView(
+    mapHolder: OsmMapHolder,
+    mapView: MapView,
+    uiState: GuidanceUiState,
+    safeArea: MapViewportSafeArea
+) {
+    mapView.setUseDataConnection(!uiState.isOffline)
+    mapView.setMultiTouchControls(true)
+
+    val targetPoint = uiState.resolvedLocation?.let { GeoPoint(it.latitude, it.longitude) }
+    val accuracyMeters = uiState.reconciledFix?.accuracyMeters?.toDouble()
+        ?: uiState.resolvedLocation?.confidenceMeters
+    val previousPoint = mapHolder.markerOverlay.location
+
+    mapHolder.boundingBoxOverlay.center = targetPoint
+    mapHolder.boundingBoxOverlay.accuracyMeters = accuracyMeters
+    mapHolder.markerOverlay.location = targetPoint
+    mapHolder.waypointsOverlay.primaryLocation = targetPoint
+    mapHolder.waypointsOverlay.waypoints = uiState.comparableWaypoints
+    mapHolder.waypointsOverlay.safeTopPx = safeArea.topOverlayBottomPx.takeIf { it > 0f }
+    mapHolder.waypointsOverlay.safeBottomPx = safeArea.bottomOverlayTopPx.takeIf { it > 0f }
+
+    val action = mapHolder.followController.evaluateUpdate(
+        hasTargetLocation = targetPoint != null,
+        hadPreviousLocation = previousPoint != null,
+        locationChanged = targetPoint != previousPoint,
+        mapCenterTrigger = uiState.mapCenterTrigger,
+        safeAreaOffsetYPx = safeArea.offsetYPx
+    )
+
+    if (targetPoint != null) {
+        when (action) {
+            is MapCameraAction.CenterImmediate -> {
+                mapView.setMapCenterOffset(0, action.offsetYPx)
+                mapView.controller.setZoom(STREET_LEVEL_ZOOM)
+                mapView.controller.setCenter(targetPoint)
+            }
+            is MapCameraAction.AnimateToCenter -> {
+                mapView.setMapCenterOffset(0, action.offsetYPx)
+                if (action.resetZoom) {
+                    mapView.controller.setZoom(STREET_LEVEL_ZOOM)
+                }
+                mapView.controller.animateTo(targetPoint)
+            }
+            MapCameraAction.None -> Unit
+        }
+    }
+    mapView.invalidate()
+}
+
 private class OsmMapHolder(
     val mapView: MapView,
-    val uncertaintyOverlay: MayaUncertaintyCircleOverlay,
+    val boundingBoxOverlay: MayaAccuracyBoundingBoxOverlay,
     val waypointsOverlay: MayaWaypointsOverlay,
     val markerOverlay: MayaCrossMarkerOverlay,
-    var lastCenteredTrigger: Long = 0L
+    val followController: MapCameraFollowController
 )

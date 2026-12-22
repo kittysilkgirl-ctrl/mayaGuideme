@@ -1,0 +1,138 @@
+---
+okf_version: "0.1"
+artifact: "requirement"
+id: "local-notes-and-encrypted-media-storage"
+project: "mayaGuideme"
+status: "approved"
+priority: "high"
+updated_at: "2026-12-22T01:35:00Z"
+decision_ref: "DEC-012 (Spec ref: DEC-006)"
+secure_storage: "Google Tink AES256_GCM + StreamingAead (AES256_GCM_HKDF_4KB) backed by Android Keystore"
+---
+
+feature: "Encrypted Local Note-Taking & Encrypted Local Image Storage"
+summary: >
+  Add 100% on-device encrypted note-taking and encrypted local image attachment
+  storage to Maya Guide Me using an object/document repository pattern backed by
+  Google Tink and Android Keystore—preserving zero cloud/edge persistence,
+  zero relational/SQLite bloat, and surgical corruption isolation.
+
+architecture_constraints:
+  pattern: "Clean Architecture + MVVM + UDF"
+  domain_layer:
+    - "app/src/main/java/maya/domain/notes/NoteEntry.kt"
+    - "app/src/main/java/maya/domain/notes/MediaAttachmentRef.kt"
+    - "app/src/main/java/maya/domain/notes/NotesRepository.kt"
+    - "app/src/main/java/maya/domain/notes/MediaRepository.kt"
+    - "app/src/main/java/maya/domain/usecase/SaveNoteUseCase.kt"
+    - "app/src/main/java/maya/domain/usecase/GetNotesUseCase.kt"
+    - "app/src/main/java/maya/domain/usecase/DeleteNoteUseCase.kt"
+  data_layer:
+    - "app/src/main/java/maya/data/notes/EncryptedNotesLocalDataSource.kt"
+    - "app/src/main/java/maya/data/notes/NotesRepositoryImpl.kt"
+    - "app/src/main/java/maya/data/notes/EncryptedMediaLocalDataSource.kt"
+    - "app/src/main/java/maya/data/notes/MediaRepositoryImpl.kt"
+  presentation_layer:
+    - "app/src/main/java/maya/ui/notes/NotesUiState.kt"
+    - "app/src/main/java/maya/ui/notes/NotesViewModel.kt"
+    - "app/src/main/java/maya/ui/notes/NotesScreen.kt"
+  hard_invariants:
+    - "100% On-Device Only: maya-spatial-edge remains strictly stateless; zero notes or stored images are ever transmitted to cloud/edge endpoints."
+    - "No Relational / SQLite / Room DB: Store NoteEntry objects in a dedicated Tink-encrypted local object/document store under filesDir/encrypted_notes/."
+    - "No EncryptedSharedPreferences: Strictly prohibited; use Google Tink AEAD + StreamingAead backed by Android Keystore."
+    - "No Base64 Image Blobs in Notes: NoteEntry stores only lightweight MediaAttachmentRef metadata (mediaId, createdAtEpochMs, mimeType, optional caption/location stamp); binary image bytes live in filesDir/encrypted_media/<mediaId>.enc encrypted via Tink StreamingAead (AES256_GCM_HKDF_4KB)."
+    - "Zero Plaintext Disk Writes: Pipe captured or selected image bytes straight from memory into Tink StreamingAead encrypting stream; never write unencrypted .jpg/.png files to cacheDir or public MediaStore."
+    - "Auto Backup & Device Transfer Exclusions: Explicitly exclude encrypted_notes/, encrypted_media/, and the Tink keyset files in res/xml/backup_rules.xml and res/xml/data_extraction_rules.xml."
+    - "Surgical Self-Heal Isolation: Keep notes and media keysets/stores isolated from TinkDataStorePreferencesStore so corruption in a note or media blob never wipes onboarding consent, show_exact_coordinates, or BYOK API keys."
+    - "Schema Versioning: Every persisted NoteEntry envelope carries schemaVersion: Int (initial = 1) with an explicit migration hook."
+
+scenarios:
+  - id: "NOTE-01"
+    name: "Create and persist an encrypted local text note with optional spatial stamp"
+    type: "positive"
+    given:
+      - "Onboarding consent has been granted"
+      - "The user opens NotesScreen and enters non-blank note text"
+      - "Optional current Maya spatial context (matched landmark / what3words square) is available"
+    when:
+      - "The user taps Save"
+    then:
+      - "SaveNoteUseCase persists a new NoteEntry via NotesRepository"
+      - "EncryptedNotesLocalDataSource encrypts the serialized object with Tink AEAD into filesDir/encrypted_notes/"
+      - "NotesViewModel emits an updated immutable NotesUiState containing the new note"
+      - "Zero network requests are made to maya-spatial-edge"
+
+  - id: "NOTE-02"
+    name: "Attach and encrypt a local image without writing plaintext to disk"
+    type: "positive"
+    given:
+      - "The user captures or attaches an image to a note"
+    when:
+      - "MediaRepository.saveEncryptedImage(inputBytes) executes"
+    then:
+      - "EncryptedMediaLocalDataSource streams bytes directly through Tink StreamingAead (AES256_GCM_HKDF_4KB) into filesDir/encrypted_media/<uuid>.enc"
+      - "No unencrypted temporary image file is created on disk or indexed by MediaStore"
+      - "The parent NoteEntry stores only the lightweight MediaAttachmentRef ID"
+      - "Viewing the note decrypts the image stream into memory for display"
+
+  - id: "NOTE-03"
+    name: "Cascade-delete encrypted image blobs when a note is deleted"
+    type: "positive"
+    given:
+      - "A saved NoteEntry has two MediaAttachmentRef entries pointing to files in filesDir/encrypted_media/"
+    when:
+      - "DeleteNoteUseCase(noteId) executes"
+    then:
+      - "The NoteEntry is removed from EncryptedNotesLocalDataSource"
+      - "Both corresponding .enc files in filesDir/encrypted_media/ are deleted from disk"
+      - "NotesUiState reflects the removal immediately"
+
+  - id: "NOTE-04"
+    name: "Reject empty note submission cleanly"
+    type: "negative"
+    given:
+      - "The user enters only whitespace and attaches zero images"
+    when:
+      - "SaveNoteUseCase is invoked"
+    then:
+      - "The use case returns a typed validation failure"
+      - "No file is written to filesDir/encrypted_notes/"
+      - "NotesUiState surfaces a calm non-blocking validation hint"
+
+  - id: "NOTE-05"
+    name: "Isolate AEADBadTagException corruption without wiping consent or BYOK keys"
+    type: "negative"
+    given:
+      - "A single encrypted note or media file is corrupted on disk (throwing GeneralSecurityException / AEADBadTagException on read)"
+    when:
+      - "GetNotesUseCase or MediaRepository loads stored entries"
+    then:
+      - "Only the corrupted record/blob is quarantined or recovered cleanly"
+      - "Healthy notes remain readable"
+      - "TinkDataStorePreferencesStore (onboarding consent, BYOK API keys, emergency contact, preferences) remains 100% intact"
+
+  - id: "NOTE-06"
+    name: "Handle missing or orphaned encrypted media file gracefully"
+    type: "negative"
+    given:
+      - "A NoteEntry references a mediaId whose .enc file no longer exists on disk"
+    when:
+      - "NotesScreen renders the note"
+    then:
+      - "The app does not crash"
+      - "The note text still renders normally with a calm 'Image unavailable' placeholder for the missing attachment"
+
+  - id: "NOTE-07"
+    name: "Block notes and media storage access before onboarding consent"
+    type: "negative"
+    given:
+      - "consent_granted == false"
+    when:
+      - "The app launches"
+    then:
+      - "NotesScreen is unreachable until the mandatory consent gate is accepted"
+
+unit_tests_required:
+  - "SaveNoteUseCaseTest & DeleteNoteUseCaseTest (using FakeNotesRepository & FakeMediaRepository): verify save, blank rejection, and cascade media deletion."
+  - "EncryptedNotesLocalDataSourceTest & EncryptedMediaLocalDataSourceTest: verify round-trip encryption, surgical AEADBadTagException isolation, and missing-blob handling."
+  - "NotesViewModelTest: verify immutable StateFlow transitions under UDF."

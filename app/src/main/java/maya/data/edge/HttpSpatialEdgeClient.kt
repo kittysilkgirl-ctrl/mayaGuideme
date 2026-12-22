@@ -38,13 +38,13 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * Production OkHttp [SpatialEdgeClient] supporting:
- * - Enterprise / Vertex AI `AQ.` authentication keys (`aiplatform.googleapis.com` via `x-goog-api-key`)
- * - Google AI Studio `AIza` keys (`generativelanguage.googleapis.com` via `x-goog-api-key`)
+ * - Google AI Studio opaque personal Gemini API keys including `AQ.` and `AIza` keys
+ *   (`generativelanguage.googleapis.com` via `x-goog-api-key` only)
  * - Explicit `maya-spatial-edge` proxy URLs (`/v1/resolve-location`)
  * - Best-effort `what3words` enrichment when a what3words key is configured
  *
- * Never sends `Authorization: Bearer` for API keys, never places API keys in query strings,
- * and logs sanitized HTTP diagnostics without secrets or coordinates.
+ * Strips any `Authorization` header on direct Google AI Studio requests, never places API keys
+ * in query strings, and logs sanitized HTTP diagnostics without secrets or coordinates.
  */
 class HttpSpatialEdgeClient(
     private val callFactory: Call.Factory = defaultOkHttpClient(),
@@ -58,15 +58,24 @@ class HttpSpatialEdgeClient(
     )
 ) : SpatialEdgeClient {
 
+    internal val directGeminiCallFactory: Call.Factory =
+        (callFactory as? OkHttpClient)?.newBuilder()
+            ?.addNetworkInterceptor { chain ->
+                chain.proceed(stripAuthorizationHeader(chain.request()))
+            }
+            ?.build()
+            ?: Call.Factory { request -> callFactory.newCall(stripAuthorizationHeader(request)) }
+
     /**
      * Validates consent and atomic GPS+768px image preconditions, routes to the configured
-     * Vertex AI / AI Studio / Edge endpoint, and returns a verified [ResolvedLocation] or
-     * a specific [GuidanceError].
+     * AI Studio / Edge endpoint, and returns a verified [ResolvedLocation] or a specific
+     * [GuidanceError].
      *
      * Verified by:
-     * - HttpSpatialEdgeClientTest.`routes AQ enterprise key to Vertex AI Express with x-goog-api-key header`
+     * - HttpSpatialEdgeClientTest.`routes AQ auth key as opaque trimmed string to AI Studio`
+     * - HttpSpatialEdgeClientTest.`strips Authorization Bearer header on outbound Google AI Studio AQ key request`
      * - HttpSpatialEdgeClientTest.`routes AIza key to Google AI Studio generateContent with x-goog-api-key header`
-     * - HttpSpatialEdgeClientTest.`does not reject custom non-AIza enterprise keys and routes to Vertex AI surface`
+     * - HttpSpatialEdgeClientTest.`routes arbitrary opaque Gemini key to Google AI Studio without prefix checks`
      * - HttpSpatialEdgeClientTest.`routes to maya-spatial-edge proxy when explicit base URL is configured`
      * - HttpSpatialEdgeClientTest.`surfaces HTTP 403 PERMISSION_DENIED and Google reason without leaking AQ key`
      * - HttpSpatialEdgeClientTest.`surfaces HTTP 401 UNAUTHENTICATED as ApiKeyRejected`
@@ -93,9 +102,6 @@ class HttpSpatialEdgeClient(
             }
             is EndpointTarget.SpatialEdgeProxy -> withContext(ioDispatcher) {
                 executeEdgeProxyCall(target, payload, geminiApiKey, what3wordsApiKey)
-            }
-            is EndpointTarget.VertexAiExpress -> withContext(ioDispatcher) {
-                executeDirectGeminiCall(target.url, target.host, target.apiKey, payload, what3wordsApiKey)
             }
             is EndpointTarget.GoogleAiStudio -> withContext(ioDispatcher) {
                 executeDirectGeminiCall(target.url, target.host, target.apiKey, payload, what3wordsApiKey)
@@ -132,11 +138,12 @@ class HttpSpatialEdgeClient(
         diagnosticsLogger.logStage("edge_http_dispatch", "target=$host")
         val request = Request.Builder()
             .url(url)
+            .removeHeader(HEADER_AUTHORIZATION)
             .header(HEADER_GOOG_API_KEY, apiKey)
             .post(buildGeminiRequestBody(payload).toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        val parsed = executeHttpRequest(request, host) { bodyText ->
+        val parsed = executeHttpRequest(request, host, directGeminiCallFactory) { bodyText ->
             parseDirectGeminiSuccess(bodyText, payload)
         }
         return if (parsed is GuidanceResult.Success && !what3wordsApiKey.isNullOrBlank()) {
@@ -171,7 +178,7 @@ class HttpSpatialEdgeClient(
             builder.header("X-What3Words-Api-Key", it)
         }
 
-        return executeHttpRequest(builder.build(), target.host) { bodyText ->
+        return executeHttpRequest(builder.build(), target.host, callFactory) { bodyText ->
             parseEdgeProxySuccess(bodyText, target.host, payload)
         }
     }
@@ -179,10 +186,11 @@ class HttpSpatialEdgeClient(
     private fun executeHttpRequest(
         request: Request,
         host: String,
+        activeCallFactory: Call.Factory,
         onSuccessBody: (String) -> GuidanceResult<ResolvedLocation>
     ): GuidanceResult<ResolvedLocation> {
         val outcome = try {
-            callFactory.newCall(request).execute().use { response ->
+            activeCallFactory.newCall(request).execute().use { response ->
                 val rawBody = response.body.string()
                 if (response.isSuccessful) {
                     onSuccessBody(rawBody)
@@ -296,10 +304,20 @@ class HttpSpatialEdgeClient(
     }
 
     companion object {
+        private const val HEADER_AUTHORIZATION = "Authorization"
         private const val HEADER_GOOG_API_KEY = "x-goog-api-key"
         private const val CLIENT_TIMEOUT_SECONDS = 15L
         private const val HTTP_OK = 200
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        internal fun stripAuthorizationHeader(request: Request): Request =
+            if (request.header(HEADER_AUTHORIZATION) == null) {
+                request
+            } else {
+                request.newBuilder()
+                    .removeHeader(HEADER_AUTHORIZATION)
+                    .build()
+            }
 
         private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(CLIENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)

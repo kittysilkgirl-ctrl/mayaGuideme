@@ -95,8 +95,11 @@ def build_reconciliation_service(
         radius_m=settings.SEARCH_RADIUS_M,
         half_cone_deg=settings.VIEW_CONE_HALF_ANGLE_DEG,
     )
+    shared_gemini_key = (
+        settings.GEMINI_API_KEY.strip() or settings.GEMINI_FREE_TIER_API_KEY.strip()
+    )
     gemini = GeminiSpatialClient(
-        api_key=settings.GEMINI_FREE_TIER_API_KEY,
+        api_key=shared_gemini_key,
         model_name=settings.GEMINI_MODEL,
         timeout_seconds=settings.GEMINI_TIMEOUT_SECONDS,
     )
@@ -109,7 +112,7 @@ def build_reconciliation_service(
         gemini_client=gemini,
         what3words_client=what3words,
         rate_limiter=rate_limiter,
-        shared_gemini_api_key=settings.GEMINI_FREE_TIER_API_KEY,
+        shared_gemini_api_key=shared_gemini_key,
         shared_what3words_api_key=settings.WHAT3WORDS_FREE_TIER_API_KEY,
         edge_free_tier_enabled=settings.EDGE_FREE_TIER_ENABLED,
         free_tier_window_seconds=settings.FREE_TIER_WINDOW_SECONDS,
@@ -253,7 +256,9 @@ def create_app() -> FastAPI:
     async def readiness(
         settings: Settings = Depends(get_settings),
     ) -> ReadinessResponse:
-        gemini_present = bool(settings.GEMINI_FREE_TIER_API_KEY.strip())
+        gemini_present = bool(
+            settings.GEMINI_API_KEY.strip() or settings.GEMINI_FREE_TIER_API_KEY.strip()
+        )
         w3w_present = bool(settings.WHAT3WORDS_FREE_TIER_API_KEY.strip())
         all_ready = settings.EDGE_FREE_TIER_ENABLED and gemini_present and w3w_present
         return ReadinessResponse(

@@ -122,6 +122,32 @@ class SpatialEdgeApiServiceTest {
             assertEquals("w3wUserKey456", secondReq.header("X-What3Words-Api-Key"))
         }
 
+    @Test
+    fun `forwards trimmed opaque AQ personal Gemini key header with zero Authorization header`() =
+        runBlocking {
+            // Given
+            val recorded = mutableListOf<Request>()
+            val service = SpatialEdgeApiService(
+                mockClient(200, HEALTHY_200_JSON) { recorded += it }
+            )
+            val aqKey = "AQ.stub-studio-personal-key-42"
+            val config = SpatialEdgeEndpointConfig(
+                baseUrl = "https://maya-spatial-edge-928564132613.europe-west2.run.app",
+                consentGranted = true,
+                installId = "11111111-2222-4333-8444-555555555555",
+                geminiApiKey = "  $aqKey  "
+            )
+
+            // When
+            service.reconcile(config, sampleSnapshot().toDto())
+
+            // Then
+            val req = recorded.single()
+            assertNull(req.header("Authorization"))
+            assertEquals(aqKey, req.header("X-Gemini-Api-Key"))
+            assertFalse(config.toString().contains(aqKey))
+        }
+
     /**
      * Requirement: pre-launch-free-keys-byok-and-release-branch / Scenarios 6, 10, & 11
      * (parses 429 shared exhaustion, 429 transient burst, and 401 user BYOK invalid envelopes).

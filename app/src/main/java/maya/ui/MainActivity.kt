@@ -32,6 +32,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -52,6 +54,11 @@ import maya.data.location.AndroidNetworkConnectivityProvider
 import maya.data.location.FusedLocationProvider
 import maya.data.location.HttpWhat3WordsResolver
 import maya.data.logging.LogcatGuidanceDiagnosticsLogger
+import maya.data.notes.EncryptedMediaLocalDataSource
+import maya.data.notes.EncryptedNotesLocalDataSource
+import maya.data.notes.MediaRepositoryImpl
+import maya.data.notes.NotesRepositoryImpl
+import maya.data.notes.TinkNotesCryptoProvider
 import maya.data.reconcile.SpatialEdgeApiService
 import maya.data.reconcile.SpatialEdgeEndpointConfig
 import maya.data.reconcile.SpatialReconciliationRepositoryImpl
@@ -62,9 +69,12 @@ import maya.domain.cache.ColdStartCacheSweeper
 import maya.domain.share.BuildLocationSharePayloadUseCase
 import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.ShareChannel
+import maya.domain.usecase.DeleteNoteUseCase
+import maya.domain.usecase.GetNotesUseCase
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
+import maya.domain.usecase.SaveNoteUseCase
 import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
@@ -84,6 +94,10 @@ import maya.ui.guidance.onHudShareRepickContact
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
 import maya.ui.guidance.toggleExactCoordinates
+import maya.ui.notes.NotesInteractors
+import maya.ui.notes.NotesScreen
+import maya.ui.notes.NotesScreenCallbacks
+import maya.ui.notes.NotesViewModel
 import maya.ui.onboarding.ByokApiKeysDialog
 import maya.ui.onboarding.OnboardingStep
 import maya.ui.onboarding.OnboardingViewModel
@@ -153,6 +167,46 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )[GuidanceViewModel::class.java]
+    }
+
+    private val notesViewModel: NotesViewModel by lazy {
+        ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    if (modelClass.isAssignableFrom(NotesViewModel::class.java)) {
+                        val vm = buildNotesViewModel()
+                        return modelClass.cast(vm) ?: error("Failed to cast NotesViewModel")
+                    }
+                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                }
+            }
+        )[NotesViewModel::class.java]
+    }
+
+    private fun buildNotesViewModel(): NotesViewModel {
+        val cryptoProvider = TinkNotesCryptoProvider(applicationContext)
+        val notesRepo = NotesRepositoryImpl(
+            localDataSource = EncryptedNotesLocalDataSource(
+                context = applicationContext,
+                aeadCipher = cryptoProvider.aeadCipher
+            )
+        )
+        val mediaRepo = MediaRepositoryImpl(
+            localDataSource = EncryptedMediaLocalDataSource(
+                context = applicationContext,
+                streamingCipher = cryptoProvider.streamingCipher
+            )
+        )
+        return NotesViewModel(
+            consentGrantedFlow = preferencesStore.consentGrantedFlow,
+            interactors = NotesInteractors(
+                getNotesUseCase = GetNotesUseCase(notesRepo),
+                saveNoteUseCase = SaveNoteUseCase(notesRepo),
+                deleteNoteUseCase = DeleteNoteUseCase(notesRepo, mediaRepo),
+                mediaRepository = mediaRepo
+            )
+        )
     }
 
     private fun buildGuidanceViewModel(): GuidanceViewModel {
@@ -243,6 +297,7 @@ class MainActivity : ComponentActivity() {
                         activity = this@MainActivity,
                         onboardingViewModel = onboardingViewModel,
                         guidanceViewModel = guidanceViewModel,
+                        notesViewModel = notesViewModel,
                         cameraCaptureService = cameraCaptureService
                     )
                 }
@@ -269,6 +324,7 @@ private fun MayaAppRoot(
     activity: ComponentActivity,
     onboardingViewModel: OnboardingViewModel,
     guidanceViewModel: GuidanceViewModel,
+    notesViewModel: NotesViewModel,
     cameraCaptureService: CameraCaptureService
 ) {
     val onboardingState by onboardingViewModel.uiState.collectAsState()
@@ -299,6 +355,7 @@ private fun MayaAppRoot(
                     activity = activity,
                     onboardingViewModel = onboardingViewModel,
                     guidanceViewModel = guidanceViewModel,
+                    notesViewModel = notesViewModel,
                     cameraCaptureService = cameraCaptureService
                 )
                 SettingsByokModalHost(
@@ -382,11 +439,13 @@ private fun ConsentedGuidanceHost(
     activity: ComponentActivity,
     onboardingViewModel: OnboardingViewModel,
     guidanceViewModel: GuidanceViewModel,
+    notesViewModel: NotesViewModel,
     cameraCaptureService: CameraCaptureService
 ) {
     val onboardingState by onboardingViewModel.uiState.collectAsState()
     val guidanceState by guidanceViewModel.uiState.collectAsState()
     var hasPromptedOnLaunch by remember { mutableStateOf(false) }
+    var isNotesModalVisible by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -422,11 +481,18 @@ private fun ConsentedGuidanceHost(
         guidanceViewModel = guidanceViewModel
     )
 
+    LocalNotesModalHost.SyncSpatialContext(guidanceState = guidanceState, notesViewModel = notesViewModel)
+
     val callbacks = buildGuidanceCallbacks(
         guidanceState = guidanceState,
         guidanceViewModel = guidanceViewModel,
         onOpenByokSettings = onboardingViewModel::openByokSettings,
-        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) }
+        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
+        onOpenNotesClick = {
+            if (guidanceState.consentGranted) {
+                isNotesModalVisible = true
+            }
+        }
     )
 
     GuidanceScreen(
@@ -434,6 +500,62 @@ private fun ConsentedGuidanceHost(
         cameraCaptureService = cameraCaptureService,
         callbacks = callbacks
     )
+
+    LocalNotesModalHost.RenderIfOpen(
+        isVisible = isNotesModalVisible && guidanceState.consentGranted,
+        notesViewModel = notesViewModel,
+        onDismiss = { isNotesModalVisible = false }
+    )
+}
+
+private object LocalNotesModalHost {
+    @Composable
+    fun SyncSpatialContext(
+        guidanceState: maya.ui.guidance.GuidanceUiState,
+        notesViewModel: NotesViewModel
+    ) {
+        val stamp = remember(
+            guidanceState.matchedLandmarkName,
+            guidanceState.visibleStreetAddress,
+            guidanceState.secondaryLocationReadout
+        ) {
+            listOfNotNull(
+                guidanceState.matchedLandmarkName ?: guidanceState.visibleStreetAddress,
+                guidanceState.secondaryLocationReadout
+            ).distinct().joinToString(" · ").takeIf { it.isNotBlank() }
+        }
+        LaunchedEffect(stamp) {
+            notesViewModel.onSpatialContextUpdated(stamp)
+        }
+    }
+
+    @Composable
+    fun RenderIfOpen(
+        isVisible: Boolean,
+        notesViewModel: NotesViewModel,
+        onDismiss: () -> Unit
+    ) {
+        if (!isVisible) return
+        val notesState by notesViewModel.uiState.collectAsState()
+        val callbacks = remember(notesViewModel, onDismiss) {
+            NotesScreenCallbacks(
+                onClose = onDismiss,
+                onDraftTextChanged = notesViewModel::onDraftTextChanged,
+                onToggleSpatialStamp = notesViewModel::onToggleIncludeSpatialStamp,
+                onAttachImageBytes = notesViewModel::onAttachImageBytes,
+                onRemovePendingAttachment = notesViewModel::onRemovePendingAttachment,
+                onSaveNote = notesViewModel::onSaveNote,
+                onDeleteNote = notesViewModel::onDeleteNote,
+                onLoadMedia = notesViewModel::onLoadMedia
+            )
+        }
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            NotesScreen(uiState = notesState, callbacks = callbacks)
+        }
+    }
 }
 
 private object HudContactPickerHost {
@@ -476,11 +598,13 @@ private fun buildGuidanceCallbacks(
     guidanceState: maya.ui.guidance.GuidanceUiState,
     guidanceViewModel: GuidanceViewModel,
     onOpenByokSettings: () -> Unit,
-    onRequestPermissions: () -> Unit
+    onRequestPermissions: () -> Unit,
+    onOpenNotesClick: () -> Unit
 ): GuidanceScreenCallbacks = remember(
     guidanceViewModel,
     onOpenByokSettings,
     onRequestPermissions,
+    onOpenNotesClick,
     guidanceState
 ) {
     GuidanceScreenCallbacks(
@@ -521,7 +645,8 @@ private fun buildGuidanceCallbacks(
         onHudShareRecipientChanged = guidanceViewModel::onHudShareRecipientChanged,
         onHudShareRepickContact = guidanceViewModel::onHudShareRepickContact,
         onHudShareConfirmSend = guidanceViewModel::onHudShareConfirmSend,
-        onHudShareDismiss = guidanceViewModel::onHudShareDismiss
+        onHudShareDismiss = guidanceViewModel::onHudShareDismiss,
+        onOpenNotesClick = onOpenNotesClick
     )
 }
 

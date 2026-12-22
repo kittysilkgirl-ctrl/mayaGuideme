@@ -1,0 +1,109 @@
+---
+okf_version: "0.1"
+artifact: "requirement"
+id: "map-usability-and-accuracy-bounding-box"
+project: "mayaGuideme"
+status: "approved"
+priority: "high"
+updated_at: "2026-12-22T01:35:00Z"
+decision_ref: "DEC-011 (Spec ref: DEC-005)"
+map_sdk: "org.osmdroid:osmdroid-android:6.1.20"
+---
+
+feature: "Map Safe-Area Camera Centering & Geodesic Accuracy Bounding Box"
+summary: >
+  Ensure the OSMDroid map automatically offsets its camera center into the
+  unobstructed viewport band below the black location card and 'Spatial match
+  verified' pill (whether or not the camera thumbnail is visible), and render
+  a true geodesic ±accuracy bounding box (2R x 2R) with a hairline border and
+  brighter-inside spotlight effect whenever reported accuracy is >= 2.0 meters.
+
+architecture_constraints:
+  pattern: "Clean Architecture + MVVM + UDF"
+  map_host: "app/src/main/java/maya/ui/guidance/OsmDroidMapHost.kt"
+  screen: "app/src/main/java/maya/ui/guidance/GuidanceScreen.kt"
+  ui_state: "app/src/main/java/maya/ui/guidance/GuidanceUiState.kt"
+  pure_geometry_calculator: "app/src/main/java/maya/domain/spatial/GeodesicBoundingBoxCalculator.kt"
+  rules:
+    - "No Android framework or OSMDroid imports inside maya.domain.spatial.*"
+    - "Use Modifier.onGloballyPositioned on the top overlay stack (location card + verified pill + optional camera thumbnail) and bottom overlay stack (heading + disclaimer + action bar) to compute safe-area bounds dynamically."
+    - "Compute vertical camera offset as: offsetY = ((topOverlayBottomPx + bottomOverlayTopPx) / 2f) - (screenHeightPx / 2f)."
+    - "Apply offset via OSMDroid setMapCenterOffset(0, offsetY.toInt()) or equivalent projection shift on recenter/fix updates without overriding active manual user panning."
+    - "Draw bounding box border using Android Paint hairline mode (strokeWidth = 0f, 1 physical pixel) with crisp anti-aliasing."
+    - "Compute bounding box extents geodesically using Earth radius R_earth = 6_378_137.0 m: deltaLatDeg = (accuracyMeters / R_earth) * (180 / PI), deltaLonDeg = deltaLatDeg / cos(latRad) (clamped safely away from poles)."
+    - "Highlight the interior brighter than the surrounding area of disregard using a subtle dimmed outer scrim (clipOutRect / Path.FillType.EVEN_ODD) so street names inside the box remain sharp and unwashed."
+
+scenarios:
+  - id: "MAP-01"
+    name: "Center fix below expanded card with camera preview visible"
+    type: "positive"
+    given:
+      - "A verified or fallback location fix is active on GuidanceScreen"
+      - "The B&W camera preview thumbnail is visible, pushing the black location card and 'Spatial match verified' pill downward"
+    when:
+      - "The top overlay layout settles and the fix is rendered on OsmDroidMapHost"
+    then:
+      - "GuidanceScreen measures topOverlayBottomPx and bottomOverlayTopPx dynamically"
+      - "OsmDroidMapHost shifts the map camera center vertically to the midpoint of the unobstructed map band"
+      - "The red 'X' marker and primary nearby landmark pills sit cleanly below the 'Spatial match verified' pill with zero occlusion"
+
+  - id: "MAP-02"
+    name: "Re-center smoothly when exact location text or camera preview toggles"
+    type: "positive"
+    given:
+      - "The map is currently centered on an active location fix"
+    when:
+      - "The user toggles 'Hide exact location text' / 'Show exact location text' or the camera preview appears/disappears"
+    then:
+      - "topOverlayBottomPx updates via onGloballyPositioned"
+      - "If the user has not manually panned away from the fix, the map smoothly updates its vertical center offset to keep the red 'X' centered in the new unobstructed band"
+
+  - id: "MAP-03"
+    name: "Render true geodesic ±accuracy bounding box (2R x 2R) when accuracy >= 2.0m"
+    type: "positive"
+    given:
+      - "A location fix is reported at latitude 51.75331, longitude -1.26962 with accuracy_m = 11.0"
+    when:
+      - "The accuracy bounding box overlay draws on OSMDroid"
+    then:
+      - "GeodesicBoundingBoxCalculator computes a true geodesic square spanning ±11.0m North/South and ±11.0m East/West (22.0m x 22.0m total), compensating for cos(latitude)"
+      - "The overlay draws a crisp hairline (strokeWidth = 0f) border around the 22.0m x 22.0m box"
+      - "The area outside the bounding box receives a subtle dimmed scrim so the interior uncertainty zone appears visibly brighter while keeping OSM street labels legible"
+      - "Zooming in or out scales the bounding box proportionally in real-world meters"
+
+  - id: "MAP-04"
+    name: "Suppress bounding box when accuracy is under 2.0m"
+    type: "negative"
+    given:
+      - "A high-precision location fix is reported with accuracy_m = 1.9"
+    when:
+      - "The accuracy bounding box overlay evaluates the fix"
+    then:
+      - "No bounding box border and no outer dimmed scrim are drawn on the map"
+      - "Only the red 'X' marker and landmark pins render"
+
+  - id: "MAP-05"
+    name: "Reject invalid, zero, negative, or NaN accuracy values safely"
+    type: "negative"
+    given:
+      - "A location fix arrives with accuracy_m = 0.0, -5.0, Float.NaN, or Float.POSITIVE_INFINITY"
+    when:
+      - "GeodesicBoundingBoxCalculator evaluates the input"
+    then:
+      - "The calculator returns null without throwing an exception"
+      - "The map overlay skips drawing the bounding box and outer scrim cleanly"
+
+  - id: "MAP-06"
+    name: "Respect manual user panning without snapping back unexpectedly"
+    type: "negative"
+    given:
+      - "The user is viewing an active fix and manually drags or pans the map to inspect a nearby street"
+    when:
+      - "Minor layout recompositions occur without a new 'Find Me' trigger"
+    then:
+      - "OsmDroidMapHost does not snap the camera back or fight the user's pan gesture"
+      - "Tapping 'Find Me' explicitly re-engages safe-area auto-centering"
+
+unit_tests_required:
+  - "GeodesicBoundingBoxCalculatorTest: verify ±11m at Oxford latitude (51.75°N) yields ~22m N-S and ~22m E-W real-world span, boundary at exactly 2.0m (drawn) vs 1.99m (null), and negative/zero/NaN inputs (null)."
+  - "MapSafeAreaOffsetCalculatorTest: verify offsetY calculation with camera preview shown, hidden, collapsed card, and zero-height edge case."

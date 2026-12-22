@@ -21,6 +21,8 @@ class MayaWaypointsOverlay(
 
     var waypoints: List<ComparableWaypoint> = emptyList()
     var primaryLocation: GeoPoint? = null
+    var safeTopPx: Float? = null
+    var safeBottomPx: Float? = null
 
     private val screenPoint = Point()
     private val primaryPoint = Point()
@@ -108,14 +110,20 @@ class MayaWaypointsOverlay(
 
     private fun buildSafeViewport(mapView: MapView): LabelViewportBounds {
         val sideMargin = VIEWPORT_SIDE_MARGIN_DP * density
-        val topHud = TOP_HUD_SAFE_MARGIN_DP * density
-        val bottomHud = BOTTOM_HUD_SAFE_MARGIN_DP * density
+        val defaultTopHud = TOP_HUD_SAFE_MARGIN_DP * density
+        val defaultBottomHud = BOTTOM_HUD_SAFE_MARGIN_DP * density
         val minBand = MIN_VIEWPORT_BAND_DP * density
         val width = mapView.width.toFloat()
         val height = mapView.height.toFloat()
-        val hasVerticalRoom = height > (topHud + bottomHud + minBand)
-        val minY = if (hasVerticalRoom) topHud else sideMargin
-        val maxY = if (hasVerticalRoom) height - bottomHud else height - sideMargin
+        val effectiveTop = safeTopPx?.takeIf { it.isFinite() && it > 0f }
+            ?.let { maxOf(defaultTopHud, it) }
+            ?: defaultTopHud
+        val effectiveBottom = safeBottomPx?.takeIf { it.isFinite() && it > 0f }
+            ?.let { minOf(height - defaultBottomHud, it) }
+            ?: (height - defaultBottomHud)
+        val hasVerticalRoom = effectiveBottom - effectiveTop > minBand
+        val minY = if (hasVerticalRoom) effectiveTop else sideMargin
+        val maxY = if (hasVerticalRoom) effectiveBottom else height - sideMargin
         return LabelViewportBounds(
             minX = sideMargin,
             minY = minY,

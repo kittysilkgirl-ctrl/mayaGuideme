@@ -2,4 +2,7 @@
 <full-backup-content>
     <exclude domain="file" path="datastore/maya_secure_prefs.preferences_pb" />
     <exclude domain="sharedpref" path="maya_tink_keyset_prefs.xml" />
+    <exclude domain="file" path="encrypted_notes/" />
+    <exclude domain="file" path="encrypted_media/" />
+    <exclude domain="sharedpref" path="maya_notes_tink_keyset_prefs.xml" />
 </full-backup-content>

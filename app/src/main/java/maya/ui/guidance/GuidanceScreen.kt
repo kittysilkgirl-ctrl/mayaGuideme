@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -21,22 +22,30 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mayaguideme.service.camera.CameraCaptureService
 import maya.domain.share.ShareChannel
+import maya.domain.spatial.MapSafeAreaOffsetCalculator
 
 private val THUMBNAIL_SIZE = 100.dp
 private val INLINE_SPINNER_SIZE = 14.dp
@@ -74,6 +83,7 @@ object GuidanceTopOverlayTags {
     const val HUD_SHARE_EMAIL_BUTTON = "hud_share_email_button"
     const val CAPTURED_THUMBNAIL = "captured_grayscale_thumbnail"
     const val LOCATION_READOUT_CARD = "guidance_location_readout_card"
+    const val OPEN_NOTES_BUTTON = "guidance_open_notes_button"
 }
 
 /**
@@ -109,7 +119,8 @@ data class GuidanceScreenCallbacks(
     val onHudShareRecipientChanged: (String) -> Unit = {},
     val onHudShareRepickContact: () -> Unit = {},
     val onHudShareConfirmSend: () -> Unit = {},
-    val onHudShareDismiss: () -> Unit = {}
+    val onHudShareDismiss: () -> Unit = {},
+    val onOpenNotesClick: () -> Unit = {}
 )
 
 /**
@@ -129,23 +140,24 @@ fun GuidanceScreen(
     callbacks: GuidanceScreenCallbacks,
     modifier: Modifier = Modifier
 ) {
-    val topActions = remember(callbacks) {
-        GuidanceTopOverlayActions(
-            onShareSms = { callbacks.onHudShareClick(ShareChannel.SMS) },
-            onShareMms = { callbacks.onHudShareClick(ShareChannel.MMS) },
-            onShareEmail = { callbacks.onHudShareClick(ShareChannel.EMAIL) },
-            onToggleExactCoordinates = callbacks.onToggleExactCoordinates,
-            onOpenAboutSheet = callbacks.onOpenAboutSheet,
-            onOpenByokSettings = callbacks.onOpenByokSettings
-        )
+    val topActions = remember(callbacks) { GuidanceTopOverlaySupport.topActions(callbacks) }
+    var screenHeightPx by remember { mutableFloatStateOf(0f) }
+    var rootTopInRoot by remember { mutableFloatStateOf(0f) }
+    var topOverlayBottomPx by remember { mutableFloatStateOf(0f) }
+    var bottomOverlayTopPx by remember { mutableFloatStateOf(0f) }
+    val safeArea = remember(topOverlayBottomPx, bottomOverlayTopPx, screenHeightPx) {
+        GuidanceTopOverlaySupport.buildSafeArea(topOverlayBottomPx, bottomOverlayTopPx, screenHeightPx)
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        OsmDroidMapHost(
-            uiState = uiState,
-            modifier = Modifier.fillMaxSize()
-        )
-
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                screenHeightPx = coords.size.height.toFloat()
+                rootTopInRoot = coords.positionInRoot().y
+            }
+    ) {
+        OsmDroidMapHost(uiState = uiState, modifier = Modifier.fillMaxSize(), safeArea = safeArea)
         GuidanceTopOverlay(
             uiState = uiState,
             actions = topActions,
@@ -154,19 +166,24 @@ fun GuidanceScreen(
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(16.dp)
+                .onGloballyPositioned { coords ->
+                    topOverlayBottomPx = (coords.boundsInRoot().bottom - rootTopInRoot).coerceAtLeast(0f)
+                }
         )
-
         GuidanceBottomOverlay(
             uiState = uiState,
             onFindMeClick = callbacks.onFindMeClick,
             onOpenCameraClick = callbacks.onOpenCameraClick,
+            onOpenNotesClick = callbacks.onOpenNotesClick,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .safeDrawingPadding()
                 .padding(16.dp)
+                .onGloballyPositioned { coords ->
+                    bottomOverlayTopPx = (coords.boundsInRoot().top - rootTopInRoot).coerceAtLeast(0f)
+                }
         )
-
         GuidanceModalOverlays(
             uiState = uiState,
             cameraCaptureService = cameraCaptureService,
@@ -293,6 +310,60 @@ internal fun GuidanceTopOverlay(
 }
 
 private object GuidanceTopOverlaySupport {
+    fun topActions(callbacks: GuidanceScreenCallbacks): GuidanceTopOverlayActions =
+        GuidanceTopOverlayActions(
+            onShareSms = { callbacks.onHudShareClick(ShareChannel.SMS) },
+            onShareMms = { callbacks.onHudShareClick(ShareChannel.MMS) },
+            onShareEmail = { callbacks.onHudShareClick(ShareChannel.EMAIL) },
+            onToggleExactCoordinates = callbacks.onToggleExactCoordinates,
+            onOpenAboutSheet = callbacks.onOpenAboutSheet,
+            onOpenByokSettings = callbacks.onOpenByokSettings
+        )
+
+    fun buildSafeArea(
+        topOverlayBottomPx: Float,
+        bottomOverlayTopPx: Float,
+        screenHeightPx: Float
+    ): MapViewportSafeArea = MapViewportSafeArea(
+        offsetYPx = MapSafeAreaOffsetCalculator.calculateOffsetYPx(
+            topOverlayBottomPx = topOverlayBottomPx,
+            bottomOverlayTopPx = bottomOverlayTopPx,
+            screenHeightPx = screenHeightPx
+        ),
+        topOverlayBottomPx = topOverlayBottomPx,
+        bottomOverlayTopPx = bottomOverlayTopPx
+    )
+
+    @Composable
+    fun BottomActionButtonsRow(
+        uiState: GuidanceUiState,
+        onFindMeClick: () -> Unit,
+        onOpenCameraClick: () -> Unit,
+        onOpenNotesClick: () -> Unit
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(onClick = onFindMeClick, enabled = uiState.isFindMeEnabled) {
+                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
+                Text("Find Me")
+            }
+            FilledTonalButton(onClick = onOpenCameraClick, enabled = uiState.isFindMeEnabled) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                Text("Camera")
+            }
+            if (uiState.consentGranted) {
+                FilledTonalIconButton(
+                    onClick = onOpenNotesClick,
+                    modifier = Modifier.testTag(GuidanceTopOverlayTags.OPEN_NOTES_BUTTON)
+                ) {
+                    Icon(Icons.Default.EditNote, contentDescription = "Encrypted local notes")
+                }
+            }
+        }
+    }
+
     fun buildWaypointSummary(uiState: GuidanceUiState): String? {
         if (!uiState.isHostedReconciled) return null
         return uiState.comparableWaypoints
@@ -479,6 +550,7 @@ private fun GuidanceBottomOverlay(
     uiState: GuidanceUiState,
     onFindMeClick: () -> Unit,
     onOpenCameraClick: () -> Unit,
+    onOpenNotesClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -509,34 +581,12 @@ private fun GuidanceBottomOverlay(
             isError = false
         )
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = onFindMeClick,
-                enabled = uiState.isFindMeEnabled
-            ) {
-                Icon(
-                    imageVector = Icons.Default.MyLocation,
-                    contentDescription = null,
-                    modifier = Modifier.padding(end = 8.dp)
-                )
-                Text("Find Me")
-            }
-
-            FilledTonalButton(
-                onClick = onOpenCameraClick,
-                enabled = uiState.isFindMeEnabled
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PhotoCamera,
-                    contentDescription = null,
-                    modifier = Modifier.padding(end = 6.dp)
-                )
-                Text("Camera")
-            }
-        }
+        GuidanceTopOverlaySupport.BottomActionButtonsRow(
+            uiState = uiState,
+            onFindMeClick = onFindMeClick,
+            onOpenCameraClick = onOpenCameraClick,
+            onOpenNotesClick = onOpenNotesClick
+        )
     }
 }
 

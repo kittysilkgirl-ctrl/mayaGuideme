@@ -13,7 +13,7 @@
     "drive_src_remote": "gdrive:thinkpad-dev/mayaGuideme/src",
     "drive_okf_remote": "gdrive:thinkpad-dev/mayaGuideme/okf"
   },
-  "generated_at": "2026-12-20T13:15:00Z",
+  "generated_at": "2026-12-22T01:35:00Z",
   "entry_point": "index.md",
   "concepts": [
     {
@@ -204,6 +204,24 @@
       "priority": "critical",
       "updated_at": "2026-12-20T13:15:00Z",
       "summary": "Consent-gated 48.dp top-right Email HUD button: zero-permission Email Contact Picker, ShareRecipientConfirmDialog with email pattern validation, 1080px (< 2160px) Q88 B&W high-pass front-camera & MapView JPEGs in cacheDir/share_temp/, and email-scoped ACTION_SEND_MULTIPLE handoff."
+    },
+    {
+      "id": "map-usability-and-accuracy-bounding-box",
+      "path": ".okf/requirements/map-usability-and-accuracy-bounding-box.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "high",
+      "updated_at": "2026-12-22T01:35:00Z",
+      "summary": "OSMDroid dynamic safe-area vertical camera centering below top overlay without fighting manual pan, plus true geodesic 2R x 2R ±accuracy bounding box (>= 2.0m) with hairline border and dimmed outer scrim."
+    },
+    {
+      "id": "local-notes-and-encrypted-media-storage",
+      "path": ".okf/requirements/local-notes-and-encrypted-media-storage.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "high",
+      "updated_at": "2026-12-22T01:35:00Z",
+      "summary": "100% on-device encrypted note-taking (filesDir/encrypted_notes/, Tink AEAD) and encrypted local image attachments (filesDir/encrypted_media/<mediaId>.enc, Tink StreamingAead AES256_GCM_HKDF_4KB) with backup exclusions and surgical corruption isolation."
     }
   ],
   "notes": [

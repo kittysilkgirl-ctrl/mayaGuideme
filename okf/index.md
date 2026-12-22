@@ -3,7 +3,7 @@ okf_version: "0.1"
 project: "mayaGuideme"
 display_name: "Maya Guide Me"
 status: "active-prototype"
-updated_at: "2026-12-20T13:15:00Z"
+updated_at: "2026-12-22T01:35:00Z"
 source_remote: "gdrive:thinkpad-dev/mayaGuideme/src"
 ---
 
@@ -56,6 +56,10 @@ This `index.md` is the progressive-disclosure entry point for AI collaborators a
 - `.okf/requirements/share-location-mms.yaml` — Consent-gated `48.dp` top-right **MMS** HUD button: zero-permission Phone Contact Picker, `ShareRecipientConfirmDialog`, 768px carrier-budgeted `<= 300 KB` combined B&W high-pass front-camera & `MapView` snapshots (`PixelCopy` with `Canvas` fallback) in `cacheDir/share_temp/`, and `FileProvider` + `ClipData` `ACTION_SEND_MULTIPLE` handoff.
 - `.okf/requirements/share-location-email.yaml` — Consent-gated `48.dp` top-right **Email** HUD button: zero-permission Email Contact Picker, `ShareRecipientConfirmDialog` with email pattern validation, 1080px (`< 2160px`) Q88 B&W high-pass front-camera & `MapView` snapshots in `cacheDir/share_temp/`, and email-scoped `ACTION_SEND_MULTIPLE` handoff.
 - **Superseded Requirements:** `.okf/requirements/maya-send-me.yaml`, `.okf/requirements/send-a-friend-panic-alert.yaml`, and `.okf/requirements/emergency-contact-settings.yaml` are marked `status: "superseded"` (retaining default-visible `showExactCoordinates = true` on the passive HUD).
+
+### Map Safe-Area Centering, Accuracy Bounding Box & Encrypted Local Notes (`DEC-011`, `DEC-012`)
+- `.okf/requirements/map-usability-and-accuracy-bounding-box.yaml` (`approved`) — Dynamic `onGloballyPositioned` safe-area vertical map centering (`offsetY`) below the top overlay without overriding manual user panning, plus a true geodesic `2R × 2R` `±accuracy` bounding box (`>= 2.0 m`) with a 1px hairline border and subtle dimmed outer scrim.
+- `.okf/requirements/local-notes-and-encrypted-media-storage.yaml` (`approved`) — 100% on-device encrypted note-taking (`filesDir/encrypted_notes/`, Tink AEAD) and `StreamingAead` (`AES256_GCM_HKDF_4KB`) local media blobs (`filesDir/encrypted_media/<mediaId>.enc`) with backup/transfer exclusions and surgical corruption isolation.
 
 ## Current Milestone Snapshot (2026-11-24)
 - **Implemented:** CameraX `ImageCapture` service (`CameraCaptureService`), upright bitmap rotation with safe `ImageProxy` closing, `MainActivity` Compose UI with runtime `CAMERA` permission handling, `"Location"` trigger button, and prototype top-end floating landmark preview `Card` (`140.dp x 180.dp`, to be replaced by `100.dp x 100.dp` grayscale thumbnail).

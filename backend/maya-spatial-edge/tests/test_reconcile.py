@@ -611,29 +611,17 @@ def test_byok_headers_override_shared_keys_and_map_401_429_to_user_byok_scope() 
             "resupply_window_hours": 24,
         }
 
-        # When (5): Personal Vertex AQ. key sent as BYOK Gemini header -> HTTP 401 USER_BYOK_INVALID (never silent fallback)
-        vertex_aq_key = "AQ.stub-personal-vertex-token-not-real"
-        real_sdk_service = ReconciliationService(
-            overpass_client=_make_overpass_client(),
-            gemini_client=GeminiSpatialClient(api_key=STUB_SHARED_GEMINI_KEY),
-            rate_limiter=limiter,
-            shared_gemini_api_key=STUB_SHARED_GEMINI_KEY,
-            shared_what3words_api_key=STUB_SHARED_W3W_KEY,
-        )
-        aq_client = _make_test_app_with_service(real_sdk_service)
-        aq_401 = aq_client.post(
+        # When (5): Personal AI Studio AQ. key sent as BYOK Gemini header -> treated as opaque trimmed string,
+        # routed to generativelanguage.googleapis.com with x-goog-api-key only (no Vertex auto-route or early 401)
+        aq_key = "AQ.stub-personal-ai-studio-key-not-real"
+        gemini_mode["state"] = "ok"
+        aq_200 = client.post(
             "/v1/spatial/reconcile",
-            headers=_required_headers(gemini_byok=vertex_aq_key),
-            json=_sample_request_body(),
+            headers=_required_headers(gemini_byok=f"  {aq_key}  "),
+            json=_sample_request_body(image_b64=None, with_target=False),
         )
-        assert aq_401.status_code == 401
-        assert aq_401.json() == {
-            "error_code": "USER_BYOK_INVALID",
-            "exhausted_service": "GEMINI_SPATIAL",
-            "exhausted_scope": "USER_BYOK",
-            "retryable": False,
-            "resupply_window_hours": None,
-        }
+        assert aq_200.status_code == 200
+        assert observed_gemini_keys[-1] == aq_key
 
         # Verify zero BYOK or shared secrets ever leaked into structured JSON logs
         logged_output = log_stream.getvalue()
@@ -641,9 +629,40 @@ def test_byok_headers_override_shared_keys_and_map_401_429_to_user_byok_scope() 
         assert STUB_USER_W3W_KEY not in logged_output
         assert STUB_SHARED_GEMINI_KEY not in logged_output
         assert STUB_SHARED_W3W_KEY not in logged_output
-        assert vertex_aq_key not in logged_output
+        assert aq_key not in logged_output
     finally:
         edge_logger.removeHandler(capture_handler)
+
+
+def test_aq_key_sdk_client_routes_to_ai_studio_and_strips_authorization_bearer() -> None:
+    """
+    Verifies GeminiSpatialClient._create_sdk_client treats an AQ. key as an opaque trimmed string,
+    routes to generativelanguage.googleapis.com (vertexai=False), sets x-goog-api-key, and strips
+    any Authorization: Bearer header from the outbound httpx request.
+    """
+    aq_key = "AQ.stub-ai-studio-auth-key-789"
+    sdk_client = GeminiSpatialClient._create_sdk_client(f"  {aq_key}  ")
+    api_client = sdk_client._api_client
+
+    assert api_client.vertexai is False
+    assert api_client.api_key == aq_key
+    assert api_client._http_options.base_url == "https://generativelanguage.googleapis.com/"
+    assert api_client._http_options.headers["x-goog-api-key"] == aq_key
+
+    outbound_req = api_client._httpx_client.build_request(
+        method="POST",
+        url="https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent",
+        headers={
+            **api_client._http_options.headers,
+            "Authorization": "Bearer stale-token-must-be-stripped",
+        },
+        json={"contents": []},
+    )
+    for hook in api_client._httpx_client.event_hooks["request"]:
+        hook(outbound_req)
+
+    assert outbound_req.headers.get("x-goog-api-key") == aq_key
+    assert "authorization" not in {k.lower() for k in outbound_req.headers.keys()}
 
 
 # ==============================================================================
