@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.first
 import maya.BuildConfig
 import maya.core.storage.TinkDataStorePreferencesStore
 import maya.data.camera.CameraXSpatialCaptureGateway
+import maya.data.emergency.OverpassEmergencyServicesRepository
 import maya.data.location.AndroidCellularTelemetryProvider
 import maya.data.location.AndroidCompassSensorProvider
 import maya.data.location.AndroidNetworkConnectivityProvider
@@ -66,15 +67,19 @@ import maya.data.share.AndroidContactPickerParser
 import maya.data.share.AndroidShareIntentDispatcher
 import maya.data.share.AndroidShareSnapshotCapturer
 import maya.domain.cache.ColdStartCacheSweeper
+import maya.domain.notes.NoteGeoRef
 import maya.domain.share.BuildLocationSharePayloadUseCase
 import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.ShareChannel
 import maya.domain.usecase.DeleteNoteUseCase
+import maya.domain.usecase.FindNearestEmergencyServicesUseCase
 import maya.domain.usecase.GetNotesUseCase
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
 import maya.domain.usecase.SaveNoteUseCase
+import maya.ui.emergency.EmergencyServicesDialog
+import maya.ui.emergency.EmergencyServicesViewModel
 import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
@@ -94,7 +99,6 @@ import maya.ui.guidance.onHudShareRepickContact
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
 import maya.ui.guidance.toggleExactCoordinates
-import maya.domain.notes.NoteGeoRef
 import maya.ui.notes.NotesInteractors
 import maya.ui.notes.NotesScreen
 import maya.ui.notes.NotesScreenCallbacks
@@ -183,6 +187,32 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )[NotesViewModel::class.java]
+    }
+
+    private val emergencyServicesViewModel: EmergencyServicesViewModel by lazy {
+        ViewModelProvider(
+            this,
+            object : ViewModelProvider.Factory {
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    if (modelClass.isAssignableFrom(EmergencyServicesViewModel::class.java)) {
+                        val vm = EmergencyServicesViewModel(
+                            findNearestUseCase = FindNearestEmergencyServicesUseCase(
+                                repository = OverpassEmergencyServicesRepository(
+                                    diagnosticsLogger = diagnosticsLogger
+                                )
+                            ),
+                            locationProvider = FusedLocationProvider(
+                                context = applicationContext,
+                                diagnosticsLogger = diagnosticsLogger
+                            )
+                        )
+                        return modelClass.cast(vm)
+                            ?: error("Failed to cast EmergencyServicesViewModel")
+                    }
+                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                }
+            }
+        )[EmergencyServicesViewModel::class.java]
     }
 
     private fun buildNotesViewModel(): NotesViewModel {
@@ -296,9 +326,12 @@ class MainActivity : ComponentActivity() {
                 MayaTheme {
                     MayaAppRoot(
                         activity = this@MainActivity,
-                        onboardingViewModel = onboardingViewModel,
-                        guidanceViewModel = guidanceViewModel,
-                        notesViewModel = notesViewModel,
+                        viewModels = MainActivityViewModels(
+                            onboarding = onboardingViewModel,
+                            guidance = guidanceViewModel,
+                            notes = notesViewModel,
+                            emergency = emergencyServicesViewModel
+                        ),
                         cameraCaptureService = cameraCaptureService
                     )
                 }
@@ -313,6 +346,13 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class MainActivityViewModels(
+    val onboarding: OnboardingViewModel,
+    val guidance: GuidanceViewModel,
+    val notes: NotesViewModel,
+    val emergency: EmergencyServicesViewModel
+)
+
 /**
  * Root Compose coordinator rendering strictly one onboarding step at a time:
  * 1. [OnboardingStep.Loading]: neutral progress indicator.
@@ -323,12 +363,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MayaAppRoot(
     activity: ComponentActivity,
-    onboardingViewModel: OnboardingViewModel,
-    guidanceViewModel: GuidanceViewModel,
-    notesViewModel: NotesViewModel,
+    viewModels: MainActivityViewModels,
     cameraCaptureService: CameraCaptureService
 ) {
-    val onboardingState by onboardingViewModel.uiState.collectAsState()
+    val onboardingState by viewModels.onboarding.uiState.collectAsState()
 
     LaunchedEffect(onboardingState.shouldExitApp) {
         if (onboardingState.shouldExitApp) {
@@ -345,8 +383,8 @@ private fun MayaAppRoot(
             OnboardingStep.ConsentRequired -> {
                 if (onboardingState.showConsentDialog) {
                     TelemetryConsentDialog(
-                        onAgree = onboardingViewModel::acceptConsent,
-                        onDecline = onboardingViewModel::declineConsent
+                        onAgree = viewModels.onboarding::acceptConsent,
+                        onDecline = viewModels.onboarding::declineConsent
                     )
                 }
             }
@@ -354,15 +392,13 @@ private fun MayaAppRoot(
             OnboardingStep.Ready -> {
                 ConsentedGuidanceHost(
                     activity = activity,
-                    onboardingViewModel = onboardingViewModel,
-                    guidanceViewModel = guidanceViewModel,
-                    notesViewModel = notesViewModel,
+                    viewModels = viewModels,
                     cameraCaptureService = cameraCaptureService
                 )
                 SettingsByokModalHost(
                     onboardingState = onboardingState,
-                    onboardingViewModel = onboardingViewModel,
-                    guidanceViewModel = guidanceViewModel
+                    onboardingViewModel = viewModels.onboarding,
+                    guidanceViewModel = viewModels.guidance
                 )
             }
         }
@@ -370,7 +406,7 @@ private fun MayaAppRoot(
         onboardingState.storageError?.let { errorMessage ->
             StorageErrorDialog(
                 message = errorMessage,
-                onDismiss = onboardingViewModel::dismissStorageError
+                onDismiss = viewModels.onboarding::dismissStorageError
             )
         }
     }
@@ -438,21 +474,19 @@ private fun StorageErrorDialog(
 @Composable
 private fun ConsentedGuidanceHost(
     activity: ComponentActivity,
-    onboardingViewModel: OnboardingViewModel,
-    guidanceViewModel: GuidanceViewModel,
-    notesViewModel: NotesViewModel,
+    viewModels: MainActivityViewModels,
     cameraCaptureService: CameraCaptureService
 ) {
-    val onboardingState by onboardingViewModel.uiState.collectAsState()
-    val guidanceState by guidanceViewModel.uiState.collectAsState()
+    val onboardingState by viewModels.onboarding.uiState.collectAsState()
+    val guidanceState by viewModels.guidance.uiState.collectAsState()
     var hasPromptedOnLaunch by remember { mutableStateOf(false) }
     var isNotesModalVisible by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        reportPermissionResult(activity, results, guidanceViewModel)
-        onboardingViewModel.onRuntimePermissionsResolved()
+        reportPermissionResult(activity, results, viewModels.guidance)
+        viewModels.onboarding.onRuntimePermissionsResolved()
     }
 
     SyncGuidancePermissionsEffect(
@@ -467,45 +501,41 @@ private fun ConsentedGuidanceHost(
         actions = PermissionSyncActions(
             onMarkPrompted = { hasPromptedOnLaunch = true },
             onLaunchRequest = { cameraGranted, locationGranted ->
-                guidanceViewModel.onPermissionPromptStarted(cameraGranted, locationGranted)
+                viewModels.guidance.onPermissionPromptStarted(cameraGranted, locationGranted)
                 permissionLauncher.launch(REQUIRED_PERMISSIONS)
             },
-            onPermissionsAlreadyResolved = onboardingViewModel::onRuntimePermissionsResolved
+            onPermissionsAlreadyResolved = viewModels.onboarding::onRuntimePermissionsResolved
         ),
-        guidanceViewModel = guidanceViewModel
+        guidanceViewModel = viewModels.guidance
     )
-
     HudContactPickerHost.ObserveContactPickerEffect(
         activity = activity,
         pendingChannel = guidanceState.pendingContactPickChannel,
         requestNonce = guidanceState.contactPickerRequestNonce,
-        guidanceViewModel = guidanceViewModel
+        guidanceViewModel = viewModels.guidance
     )
+    LocalNotesModalHost.SyncSpatialContext(guidanceState = guidanceState, notesViewModel = viewModels.notes)
 
-    LocalNotesModalHost.SyncSpatialContext(guidanceState = guidanceState, notesViewModel = notesViewModel)
-
+    val triggerEmergencySearch = {
+        val loc = guidanceState.resolvedLocation
+        viewModels.emergency.onOpenAndSearch(loc?.latitude, loc?.longitude)
+    }
     val callbacks = buildGuidanceCallbacks(
         guidanceState = guidanceState,
-        guidanceViewModel = guidanceViewModel,
-        onOpenByokSettings = onboardingViewModel::openByokSettings,
+        guidanceViewModel = viewModels.guidance,
+        onOpenByokSettings = viewModels.onboarding::openByokSettings,
         onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
-        onOpenNotesClick = {
-            if (guidanceState.consentGranted) {
-                isNotesModalVisible = true
-            }
-        }
+        openers = GuidanceOverlayOpeners(
+            onOpenNotes = { if (guidanceState.consentGranted) isNotesModalVisible = true },
+            onOpenEmergency = { if (guidanceState.consentGranted) triggerEmergencySearch() }
+        )
     )
-
-    GuidanceScreen(
-        uiState = guidanceState,
-        cameraCaptureService = cameraCaptureService,
-        callbacks = callbacks
-    )
-
-    LocalNotesModalHost.RenderIfOpen(
-        isVisible = isNotesModalVisible && guidanceState.consentGranted,
-        notesViewModel = notesViewModel,
-        onDismiss = { isNotesModalVisible = false }
+    GuidanceScreen(uiState = guidanceState, cameraCaptureService = cameraCaptureService, callbacks = callbacks)
+    LocalNotesModalHost.RenderAuxiliaryModals(
+        isNotesVisible = isNotesModalVisible && guidanceState.consentGranted,
+        viewModels = viewModels,
+        onDismissNotes = { isNotesModalVisible = false },
+        onRetryEmergency = triggerEmergencySearch
     )
 }
 
@@ -539,28 +569,37 @@ private object LocalNotesModalHost {
     }
 
     @Composable
-    fun RenderIfOpen(
-        isVisible: Boolean,
-        notesViewModel: NotesViewModel,
-        onDismiss: () -> Unit
+    fun RenderAuxiliaryModals(
+        isNotesVisible: Boolean,
+        viewModels: MainActivityViewModels,
+        onDismissNotes: () -> Unit,
+        onRetryEmergency: () -> Unit
     ) {
-        if (!isVisible) return
-        val notesState by notesViewModel.uiState.collectAsState()
-        val callbacks = remember(notesViewModel, onDismiss) {
+        val emergencyState by viewModels.emergency.uiState.collectAsState()
+        EmergencyServicesDialog(
+            uiState = emergencyState,
+            onSelectPlace = viewModels.emergency::onSelectPlace,
+            onClearSelectedPlace = viewModels.emergency::onClearSelectedPlace,
+            onRetry = onRetryEmergency,
+            onDismiss = viewModels.emergency::onDismiss
+        )
+        if (!isNotesVisible) return
+        val notesState by viewModels.notes.uiState.collectAsState()
+        val callbacks = remember(viewModels.notes, onDismissNotes) {
             NotesScreenCallbacks(
-                onClose = onDismiss,
-                onDraftTextChanged = notesViewModel::onDraftTextChanged,
-                onToggleSpatialStamp = notesViewModel::onToggleIncludeSpatialStamp,
-                onToggleGroupByLocation = notesViewModel::onToggleGroupByLocation,
-                onAttachImageBytes = notesViewModel::onAttachImageBytes,
-                onRemovePendingAttachment = notesViewModel::onRemovePendingAttachment,
-                onSaveNote = notesViewModel::onSaveNote,
-                onDeleteNote = notesViewModel::onDeleteNote,
-                onLoadMedia = notesViewModel::onLoadMedia
+                onClose = onDismissNotes,
+                onDraftTextChanged = viewModels.notes::onDraftTextChanged,
+                onToggleSpatialStamp = viewModels.notes::onToggleIncludeSpatialStamp,
+                onToggleGroupByLocation = viewModels.notes::onToggleGroupByLocation,
+                onAttachImageBytes = viewModels.notes::onAttachImageBytes,
+                onRemovePendingAttachment = viewModels.notes::onRemovePendingAttachment,
+                onSaveNote = viewModels.notes::onSaveNote,
+                onDeleteNote = viewModels.notes::onDeleteNote,
+                onLoadMedia = viewModels.notes::onLoadMedia
             )
         }
         Dialog(
-            onDismissRequest = onDismiss,
+            onDismissRequest = onDismissNotes,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             NotesScreen(uiState = notesState, callbacks = callbacks)
@@ -603,18 +642,23 @@ private object HudContactPickerHost {
     }
 }
 
+private data class GuidanceOverlayOpeners(
+    val onOpenNotes: () -> Unit,
+    val onOpenEmergency: () -> Unit
+)
+
 @Composable
 private fun buildGuidanceCallbacks(
     guidanceState: maya.ui.guidance.GuidanceUiState,
     guidanceViewModel: GuidanceViewModel,
     onOpenByokSettings: () -> Unit,
     onRequestPermissions: () -> Unit,
-    onOpenNotesClick: () -> Unit
+    openers: GuidanceOverlayOpeners
 ): GuidanceScreenCallbacks = remember(
     guidanceViewModel,
     onOpenByokSettings,
     onRequestPermissions,
-    onOpenNotesClick,
+    openers,
     guidanceState
 ) {
     GuidanceScreenCallbacks(
@@ -656,7 +700,8 @@ private fun buildGuidanceCallbacks(
         onHudShareRepickContact = guidanceViewModel::onHudShareRepickContact,
         onHudShareConfirmSend = guidanceViewModel::onHudShareConfirmSend,
         onHudShareDismiss = guidanceViewModel::onHudShareDismiss,
-        onOpenNotesClick = onOpenNotesClick
+        onOpenNotesClick = openers.onOpenNotes,
+        onOpenEmergencyClick = openers.onOpenEmergency
     )
 }
 

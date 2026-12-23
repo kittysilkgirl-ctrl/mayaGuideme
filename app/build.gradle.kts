@@ -40,8 +40,38 @@ android {
         buildConfigField("String", "MAYA_EDGE_BASE_URL", escapeBuildConfigString(edgeBaseUrl))
     }
 
+    val releaseKeystorePath = (
+        localProperties.getProperty("MAYA_KEYSTORE_PATH")
+            ?: System.getenv("MAYA_KEYSTORE_PATH")
+        )?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseKeystorePassword = (
+        localProperties.getProperty("MAYA_KEYSTORE_PASSWORD")
+            ?: System.getenv("MAYA_KEYSTORE_PASSWORD")
+        )?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseKeyAlias = (
+        localProperties.getProperty("MAYA_KEY_ALIAS")
+            ?: System.getenv("MAYA_KEY_ALIAS")
+        )?.trim()?.takeIf { it.isNotEmpty() }
+    val releaseKeyPassword = (
+        localProperties.getProperty("MAYA_KEY_PASSWORD")
+            ?: System.getenv("MAYA_KEY_PASSWORD")
+        )?.trim()?.takeIf { it.isNotEmpty() }
+        ?: releaseKeystorePassword
+
+    signingConfigs {
+        if (releaseKeystorePath != null && releaseKeystorePassword != null && releaseKeyAlias != null) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

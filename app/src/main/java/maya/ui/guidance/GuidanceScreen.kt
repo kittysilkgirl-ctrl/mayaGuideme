@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.Button
@@ -24,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -84,6 +86,7 @@ object GuidanceTopOverlayTags {
     const val CAPTURED_THUMBNAIL = "captured_grayscale_thumbnail"
     const val LOCATION_READOUT_CARD = "guidance_location_readout_card"
     const val OPEN_NOTES_BUTTON = "guidance_open_notes_button"
+    const val OPEN_EMERGENCY_BUTTON = "guidance_open_emergency_button"
 }
 
 /**
@@ -120,7 +123,8 @@ data class GuidanceScreenCallbacks(
     val onHudShareRepickContact: () -> Unit = {},
     val onHudShareConfirmSend: () -> Unit = {},
     val onHudShareDismiss: () -> Unit = {},
-    val onOpenNotesClick: () -> Unit = {}
+    val onOpenNotesClick: () -> Unit = {},
+    val onOpenEmergencyClick: () -> Unit = {}
 )
 
 /**
@@ -172,9 +176,12 @@ fun GuidanceScreen(
         )
         GuidanceBottomOverlay(
             uiState = uiState,
-            onFindMeClick = callbacks.onFindMeClick,
-            onOpenCameraClick = callbacks.onOpenCameraClick,
-            onOpenNotesClick = callbacks.onOpenNotesClick,
+            actions = GuidanceBottomOverlayActions(
+                onFindMeClick = callbacks.onFindMeClick,
+                onOpenCameraClick = callbacks.onOpenCameraClick,
+                onOpenNotesClick = callbacks.onOpenNotesClick,
+                onOpenEmergencyClick = callbacks.onOpenEmergencyClick
+            ),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -337,28 +344,36 @@ private object GuidanceTopOverlaySupport {
     @Composable
     fun BottomActionButtonsRow(
         uiState: GuidanceUiState,
-        onFindMeClick: () -> Unit,
-        onOpenCameraClick: () -> Unit,
-        onOpenNotesClick: () -> Unit
+        actions: GuidanceBottomOverlayActions
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(onClick = onFindMeClick, enabled = uiState.isFindMeEnabled) {
+            Button(onClick = actions.onFindMeClick, enabled = uiState.isFindMeEnabled) {
                 Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.padding(end = 8.dp))
                 Text("Find Me")
             }
-            FilledTonalButton(onClick = onOpenCameraClick, enabled = uiState.isFindMeEnabled) {
+            FilledTonalButton(onClick = actions.onOpenCameraClick, enabled = uiState.isFindMeEnabled) {
                 Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
                 Text("Camera")
             }
             if (uiState.consentGranted) {
                 FilledTonalIconButton(
-                    onClick = onOpenNotesClick,
+                    onClick = actions.onOpenNotesClick,
                     modifier = Modifier.testTag(GuidanceTopOverlayTags.OPEN_NOTES_BUTTON)
                 ) {
                     Icon(Icons.Default.EditNote, contentDescription = "Encrypted local notes")
+                }
+                FilledTonalIconButton(
+                    onClick = actions.onOpenEmergencyClick,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier.testTag(GuidanceTopOverlayTags.OPEN_EMERGENCY_BUTTON)
+                ) {
+                    Icon(Icons.Default.LocalHospital, contentDescription = "Nearest Police & A&E")
                 }
             }
         }
@@ -541,16 +556,21 @@ private fun CapturedGrayscaleThumbnailCard(
     }
 }
 
+private data class GuidanceBottomOverlayActions(
+    val onFindMeClick: () -> Unit,
+    val onOpenCameraClick: () -> Unit,
+    val onOpenNotesClick: () -> Unit,
+    val onOpenEmergencyClick: () -> Unit
+)
+
 /**
  * Bottom overlay hosting compass heading chip, calm non-emergency reassurance, post-decline
- * permission feedback, and permanently mounted `'Find Me'` + `'Camera'` CTAs.
+ * permission feedback, and permanently mounted `'Find Me'`, `'Camera'`, Notes, and Emergency CTAs.
  */
 @Composable
 private fun GuidanceBottomOverlay(
     uiState: GuidanceUiState,
-    onFindMeClick: () -> Unit,
-    onOpenCameraClick: () -> Unit,
-    onOpenNotesClick: () -> Unit,
+    actions: GuidanceBottomOverlayActions,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -583,9 +603,7 @@ private fun GuidanceBottomOverlay(
 
         GuidanceTopOverlaySupport.BottomActionButtonsRow(
             uiState = uiState,
-            onFindMeClick = onFindMeClick,
-            onOpenCameraClick = onOpenCameraClick,
-            onOpenNotesClick = onOpenNotesClick
+            actions = actions
         )
     }
 }
