@@ -6,6 +6,7 @@ import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.MediaLoadResult
 import maya.domain.notes.MediaRepository
 import maya.domain.notes.NoteEntry
+import maya.domain.notes.NoteGeoRef
 import maya.domain.notes.NotesLoadResult
 import maya.domain.notes.NotesRepository
 import org.junit.Assert.assertEquals
@@ -20,35 +21,39 @@ import org.junit.Test
 class NotesUseCasesTest {
 
     @Test
-    fun `NOTE-01 SaveNoteUseCase saves trimmed note with spatial stamp and attachments`() = runBlocking {
-        val notesRepo = FakeNotesRepository()
-        val saveUseCase = SaveNoteUseCase(
-            notesRepository = notesRepo,
-            clockEpochMs = { 1_700_000_000_000L },
-            idGenerator = { "note-1" }
-        )
-        val attachment = MediaAttachmentRef(
-            mediaId = "media-1",
-            createdAtEpochMs = 1_700_000_000_000L
-        )
-
-        val result = saveUseCase.execute(
-            SaveNoteRequest(
-                text = "  Radcliffe Camera entrance  ",
-                spatialStamp = "///filled.count.soap",
-                mediaAttachments = listOf(attachment)
+    fun `NOTE-01 SaveNoteUseCase saves trimmed note with spatial stamp, geoRef, and attachments`() =
+        runBlocking {
+            val notesRepo = FakeNotesRepository()
+            val saveUseCase = SaveNoteUseCase(
+                notesRepository = notesRepo,
+                clockEpochMs = { 1_700_000_000_000L },
+                idGenerator = { "note-1" }
             )
-        )
+            val attachment = MediaAttachmentRef(
+                mediaId = "media-1",
+                createdAtEpochMs = 1_700_000_000_000L
+            )
+            val geoRef = NoteGeoRef(latitude = 51.75330, longitude = -1.25400)
 
-        assertTrue(result is SaveNoteResult.Success)
-        val saved = (result as SaveNoteResult.Success).note
-        assertEquals("note-1", saved.id)
-        assertEquals("Radcliffe Camera entrance", saved.text)
-        assertEquals("///filled.count.soap", saved.spatialStamp)
-        assertEquals(listOf(attachment), saved.mediaAttachments)
-        assertEquals(NoteEntry.CURRENT_SCHEMA_VERSION, saved.schemaVersion)
-        assertEquals(1, notesRepo.entries.size)
-    }
+            val result = saveUseCase.execute(
+                SaveNoteRequest(
+                    text = "  Radcliffe Camera entrance  ",
+                    spatialStamp = "///filled.count.soap",
+                    geoRef = geoRef,
+                    mediaAttachments = listOf(attachment)
+                )
+            )
+
+            assertTrue(result is SaveNoteResult.Success)
+            val saved = (result as SaveNoteResult.Success).note
+            assertEquals("note-1", saved.id)
+            assertEquals("Radcliffe Camera entrance", saved.text)
+            assertEquals("///filled.count.soap", saved.spatialStamp)
+            assertEquals(geoRef, saved.geoRef)
+            assertEquals(listOf(attachment), saved.mediaAttachments)
+            assertEquals(NoteEntry.CURRENT_SCHEMA_VERSION, saved.schemaVersion)
+            assertEquals(1, notesRepo.entries.size)
+        }
 
     @Test
     fun `NOTE-04 SaveNoteUseCase rejects whitespace-only note with zero attachments`() = runBlocking {

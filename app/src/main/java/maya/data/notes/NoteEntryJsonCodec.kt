@@ -8,6 +8,7 @@ import maya.data.json.asString
 import maya.data.json.get
 import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.NoteEntry
+import maya.domain.notes.NoteGeoRef
 
 /**
  * Pure-Kotlin versioned JSON serializer and forward-migration decoder for [NoteEntry] using
@@ -21,6 +22,8 @@ internal object NoteEntryJsonCodec {
     private const val FIELD_CREATED_AT = "createdAtEpochMs"
     private const val FIELD_UPDATED_AT = "updatedAtEpochMs"
     private const val FIELD_SPATIAL_STAMP = "spatialStamp"
+    private const val FIELD_GEO_LATITUDE = "geoLatitude"
+    private const val FIELD_GEO_LONGITUDE = "geoLongitude"
     private const val FIELD_MEDIA = "mediaAttachments"
     private const val FIELD_MEDIA_ID = "mediaId"
     private const val FIELD_MIME_TYPE = "mimeType"
@@ -34,6 +37,8 @@ internal object NoteEntryJsonCodec {
             FIELD_CREATED_AT to JsonVal.Num(note.createdAtEpochMs.toString()),
             FIELD_UPDATED_AT to JsonVal.Num(note.updatedAtEpochMs.toString()),
             FIELD_SPATIAL_STAMP to (note.spatialStamp?.let(JsonVal::Str) ?: JsonVal.Null),
+            FIELD_GEO_LATITUDE to (note.geoRef?.let { JsonVal.Num(it.latitude.toString()) } ?: JsonVal.Null),
+            FIELD_GEO_LONGITUDE to (note.geoRef?.let { JsonVal.Num(it.longitude.toString()) } ?: JsonVal.Null),
             FIELD_MEDIA to JsonVal.Arr(note.mediaAttachments.map(::encodeAttachment))
         )
         return MinimalJson.stringify(JsonVal.Obj(entries))
@@ -58,6 +63,10 @@ internal object NoteEntryJsonCodec {
                     updatedAtEpochMs = updatedAt,
                     spatialStamp = migratedRoot.get(FIELD_SPATIAL_STAMP).asString()
                         ?.takeIf { it.isNotBlank() },
+                    geoRef = NoteGeoRef.fromOrNull(
+                        latitude = migratedRoot.get(FIELD_GEO_LATITUDE).asDouble(),
+                        longitude = migratedRoot.get(FIELD_GEO_LONGITUDE).asDouble()
+                    ),
                     mediaAttachments = attachments,
                     schemaVersion = NoteEntry.CURRENT_SCHEMA_VERSION
                 )
@@ -68,14 +77,21 @@ internal object NoteEntryJsonCodec {
 
     /**
      * Explicit schema migration hook (`hard_invariants`: every persisted [NoteEntry] carries
-     * `schemaVersion`). Future schema versions (`v2+`) can transform legacy keys cleanly here.
+     * `schemaVersion`). Upgrades `v1` notes (without WGS84 coordinates) forward to `v2`.
      */
     internal fun migrateIfNeeded(root: JsonVal.Obj): JsonVal.Obj? {
         val version = root[FIELD_SCHEMA_VERSION].asLongOrNull()?.toInt()
-        if (version == null || version < 1 || version > NoteEntry.CURRENT_SCHEMA_VERSION) {
-            return null
+        return when (version) {
+            1 -> {
+                val upgraded = LinkedHashMap(root.entries)
+                upgraded[FIELD_SCHEMA_VERSION] = JsonVal.Num(NoteEntry.CURRENT_SCHEMA_VERSION.toString())
+                upgraded.putIfAbsent(FIELD_GEO_LATITUDE, JsonVal.Null)
+                upgraded.putIfAbsent(FIELD_GEO_LONGITUDE, JsonVal.Null)
+                JsonVal.Obj(upgraded)
+            }
+            NoteEntry.CURRENT_SCHEMA_VERSION -> root
+            else -> null
         }
-        return root
     }
 
     private fun encodeAttachment(ref: MediaAttachmentRef): JsonVal.Obj = JsonVal.Obj(

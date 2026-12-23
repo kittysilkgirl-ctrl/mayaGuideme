@@ -26,10 +26,12 @@ import maya.core.storage.ValueCipher
 import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.MediaLoadResult
 import maya.domain.notes.NoteEntry
+import maya.domain.notes.NoteGeoRef
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -124,6 +126,7 @@ class EncryptedNotesAndMediaDataSourceTest {
                     createdAtEpochMs = 1_000L,
                     updatedAtEpochMs = 2_000L,
                     spatialStamp = "///filled.count.soap",
+                    geoRef = NoteGeoRef(latitude = 51.75331, longitude = -1.25402),
                     mediaAttachments = listOf(MediaAttachmentRef("img-1", 1_500L))
                 )
                 val doomed = NoteEntry(
@@ -135,9 +138,11 @@ class EncryptedNotesAndMediaDataSourceTest {
                 dataSource.saveNote(healthy)
                 dataSource.saveNote(doomed)
 
-                // Plaintext must not appear in the ciphertext file on disk
+                // Plaintext and raw coordinates must not appear in the ciphertext file on disk
                 val healthyBytes = File(notesDir, "note-healthy.enc").readBytes()
-                assertFalse(String(healthyBytes, Charsets.UTF_8).contains("Sheldonian"))
+                val rawCiphertext = String(healthyBytes, Charsets.UTF_8)
+                assertFalse(rawCiphertext.contains("Sheldonian"))
+                assertFalse(rawCiphertext.contains("51.75331"))
 
                 // Corrupt one encrypted note file to trigger AEADBadTagException
                 val corruptFile = File(notesDir, "note-corrupt.enc")
@@ -204,5 +209,40 @@ class EncryptedNotesAndMediaDataSourceTest {
         val result = source.loadAllNotes()
         assertTrue(result.notes.isEmpty())
         assertEquals(1, result.quarantinedCount)
+    }
+
+    @Test
+    fun `legacy schema v1 encrypted note migrates cleanly to v2 with null geoRef`() {
+        val notesDir = File(tempRoot, EncryptedNotesLocalDataSource.NOTES_DIR_NAME)
+        notesDir.mkdirs()
+
+        val legacyV1Json = """
+            {
+              "schemaVersion": 1,
+              "id": "legacy-v1",
+              "text": "Pre-geoRef note",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000,
+              "spatialStamp": "Oxford High Street",
+              "mediaAttachments": []
+            }
+        """.trimIndent()
+        val encrypted = aeadCipher.encrypt(
+            plaintext = legacyV1Json.toByteArray(Charsets.UTF_8),
+            associatedData = "legacy-v1".toByteArray(Charsets.UTF_8)
+        )
+        File(notesDir, "legacy-v1.enc").writeBytes(encrypted)
+
+        val dataSource = EncryptedNotesLocalDataSource(notesDir, aeadCipher)
+        val loaded = dataSource.loadAllNotes()
+
+        assertEquals(0, loaded.quarantinedCount)
+        assertEquals(1, loaded.notes.size)
+        val migrated = loaded.notes.single()
+        assertEquals("legacy-v1", migrated.id)
+        assertEquals("Pre-geoRef note", migrated.text)
+        assertEquals("Oxford High Street", migrated.spatialStamp)
+        assertNull(migrated.geoRef)
+        assertEquals(NoteEntry.CURRENT_SCHEMA_VERSION, migrated.schemaVersion)
     }
 }

@@ -2,6 +2,8 @@ package maya.ui.notes
 
 import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.NoteEntry
+import maya.domain.notes.NoteGeoGroup
+import maya.domain.notes.NoteGeoRef
 
 private const val HASH_PRIME = 31
 
@@ -13,9 +15,12 @@ data class NotesUiState(
     val isLoading: Boolean = false,
     val isSaving: Boolean = false,
     val notes: List<NoteEntry> = emptyList(),
+    val groupedNotes: List<NoteGeoGroup> = emptyList(),
+    val groupByLocation: Boolean = true,
     val draftText: String = "",
     val includeSpatialStamp: Boolean = true,
     val currentSpatialStamp: String? = null,
+    val currentGeoRef: NoteGeoRef? = null,
     val pendingAttachments: List<MediaAttachmentRef> = emptyList(),
     val mediaDisplayStates: Map<String, NoteMediaDisplayState> = emptyMap(),
     val validationHint: String? = null,

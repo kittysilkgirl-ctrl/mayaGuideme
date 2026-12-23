@@ -94,6 +94,7 @@ import maya.ui.guidance.onHudShareRepickContact
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
 import maya.ui.guidance.toggleExactCoordinates
+import maya.domain.notes.NoteGeoRef
 import maya.ui.notes.NotesInteractors
 import maya.ui.notes.NotesScreen
 import maya.ui.notes.NotesScreenCallbacks
@@ -524,8 +525,16 @@ private object LocalNotesModalHost {
                 guidanceState.secondaryLocationReadout
             ).distinct().joinToString(" · ").takeIf { it.isNotBlank() }
         }
-        LaunchedEffect(stamp) {
-            notesViewModel.onSpatialContextUpdated(stamp)
+        val geoRef = remember(
+            guidanceState.resolvedLocation?.latitude,
+            guidanceState.resolvedLocation?.longitude
+        ) {
+            guidanceState.resolvedLocation?.let {
+                NoteGeoRef.fromOrNull(it.latitude, it.longitude)
+            }
+        }
+        LaunchedEffect(stamp, geoRef) {
+            notesViewModel.onSpatialContextUpdated(stamp, geoRef)
         }
     }
 
@@ -542,6 +551,7 @@ private object LocalNotesModalHost {
                 onClose = onDismiss,
                 onDraftTextChanged = notesViewModel::onDraftTextChanged,
                 onToggleSpatialStamp = notesViewModel::onToggleIncludeSpatialStamp,
+                onToggleGroupByLocation = notesViewModel::onToggleGroupByLocation,
                 onAttachImageBytes = notesViewModel::onAttachImageBytes,
                 onRemovePendingAttachment = notesViewModel::onRemovePendingAttachment,
                 onSaveNote = notesViewModel::onSaveNote,

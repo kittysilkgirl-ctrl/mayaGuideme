@@ -5,6 +5,7 @@ import java.security.GeneralSecurityException
 import java.util.UUID
 import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.NoteEntry
+import maya.domain.notes.NoteGeoRef
 import maya.domain.notes.NotesRepository
 
 /**
@@ -14,6 +15,7 @@ data class SaveNoteRequest(
     val id: String? = null,
     val text: String,
     val spatialStamp: String? = null,
+    val geoRef: NoteGeoRef? = null,
     val mediaAttachments: List<MediaAttachmentRef> = emptyList(),
     val existingCreatedAtEpochMs: Long? = null
 )
@@ -52,6 +54,7 @@ class SaveNoteUseCase(
             createdAtEpochMs = request.existingCreatedAtEpochMs ?: nowMs,
             updatedAtEpochMs = nowMs,
             spatialStamp = request.spatialStamp?.trim()?.takeIf { it.isNotEmpty() },
+            geoRef = request.geoRef,
             mediaAttachments = request.mediaAttachments,
             schemaVersion = NoteEntry.CURRENT_SCHEMA_VERSION
         )

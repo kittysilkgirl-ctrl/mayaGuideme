@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -47,9 +46,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.io.IOException
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.NoteEntry
 
@@ -70,6 +66,9 @@ object NotesScreenTags {
     const val VALIDATION_HINT = "notes_validation_hint"
     const val DELETE_NOTE_PREFIX = "notes_delete_"
     const val MEDIA_UNAVAILABLE_PREFIX = "notes_media_unavailable_"
+    const val VIEW_MODE_GROUPED_CHIP = "notes_view_mode_grouped"
+    const val VIEW_MODE_ALL_CHIP = "notes_view_mode_all"
+    const val GEO_GROUP_HEADER_PREFIX = "notes_geo_group_"
 }
 
 /**
@@ -79,6 +78,7 @@ data class NotesScreenCallbacks(
     val onClose: () -> Unit,
     val onDraftTextChanged: (String) -> Unit,
     val onToggleSpatialStamp: (Boolean) -> Unit,
+    val onToggleGroupByLocation: (Boolean) -> Unit = {},
     val onAttachImageBytes: (ByteArray, String) -> Unit,
     val onRemovePendingAttachment: (String) -> Unit,
     val onSaveNote: () -> Unit,
@@ -189,18 +189,22 @@ private fun NotesContentBody(
                 color = MaterialTheme.colorScheme.secondary
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(items = uiState.notes, key = { it.id }) { note ->
-                    SavedNoteCard(
-                        note = note,
-                        mediaDisplayStates = uiState.mediaDisplayStates,
-                        onDelete = { callbacks.onDeleteNote(note.id) },
-                        onLoadMedia = callbacks.onLoadMedia
-                    )
-                }
+            NotesGroupedComponents.ViewModeBar(
+                groupByLocation = uiState.groupByLocation,
+                groupCount = uiState.groupedNotes.size,
+                totalNoteCount = uiState.notes.size,
+                onToggleGroupByLocation = callbacks.onToggleGroupByLocation
+            )
+            NotesGroupedComponents.NotesList(
+                uiState = uiState,
+                modifier = Modifier.weight(1f)
+            ) { note ->
+                SavedNoteCard(
+                    note = note,
+                    mediaDisplayStates = uiState.mediaDisplayStates,
+                    onDelete = { callbacks.onDeleteNote(note.id) },
+                    onLoadMedia = callbacks.onLoadMedia
+                )
             }
         }
     }
@@ -237,29 +241,28 @@ private fun NoteComposerCard(
     callbacks: NotesScreenCallbacks,
     onPickImage: () -> Unit
 ) {
+    val composerGeoLabel = NotesGroupedComponents.formatGeoLabel(
+        spatialStamp = uiState.currentSpatialStamp,
+        geoRef = uiState.currentGeoRef
+    )
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = uiState.draftText,
                 onValueChange = callbacks.onDraftTextChanged,
                 label = { Text("Field note") },
                 minLines = 2,
                 maxLines = 5,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag(NotesScreenTags.NOTE_INPUT)
+                modifier = Modifier.fillMaxWidth().testTag(NotesScreenTags.NOTE_INPUT)
             )
-            uiState.currentSpatialStamp?.let { stamp ->
+            composerGeoLabel?.let { stamp ->
                 FilterChip(
                     selected = uiState.includeSpatialStamp,
                     onClick = { callbacks.onToggleSpatialStamp(!uiState.includeSpatialStamp) },
-                    label = { Text("Location: $stamp") },
+                    label = { Text("Geo-ref: $stamp") },
                     modifier = Modifier.testTag(NotesScreenTags.SPATIAL_STAMP_CHIP)
                 )
             }
@@ -302,18 +305,16 @@ private fun SavedNoteCard(
     onLoadMedia: (String, String) -> Unit
 ) {
     val timestampLabel = remember(note.updatedAtEpochMs) {
-        SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(note.updatedAtEpochMs))
+        NotesGroupedComponents.formatNoteTimestamp(note.updatedAtEpochMs)
+    }
+    val geoRefLabel = remember(note.spatialStamp, note.geoRef) {
+        NotesGroupedComponents.formatGeoLabel(note.spatialStamp, note.geoRef)
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -338,9 +339,9 @@ private fun SavedNoteCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            note.spatialStamp?.let { stamp ->
+            geoRefLabel?.let { label ->
                 Text(
-                    text = stamp,
+                    text = label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary

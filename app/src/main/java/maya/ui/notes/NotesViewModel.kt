@@ -13,6 +13,8 @@ import kotlinx.coroutines.launch
 import maya.domain.notes.MediaAttachmentRef
 import maya.domain.notes.MediaLoadResult
 import maya.domain.notes.MediaRepository
+import maya.domain.notes.NoteGeoClusterer
+import maya.domain.notes.NoteGeoRef
 import maya.domain.usecase.DeleteNoteUseCase
 import maya.domain.usecase.GetNotesUseCase
 import maya.domain.usecase.SaveNoteRequest
@@ -50,7 +52,12 @@ class NotesViewModel(
             consentGrantedFlow.collect { granted ->
                 if (!granted) {
                     mutableUiState.update {
-                        NotesUiState(consentGranted = false, currentSpatialStamp = it.currentSpatialStamp)
+                        NotesUiState(
+                            consentGranted = false,
+                            groupByLocation = it.groupByLocation,
+                            currentSpatialStamp = it.currentSpatialStamp,
+                            currentGeoRef = it.currentGeoRef
+                        )
                     }
                 } else {
                     mutableUiState.update { it.copy(consentGranted = true) }
@@ -72,9 +79,17 @@ class NotesViewModel(
         mutableUiState.update { it.copy(includeSpatialStamp = include) }
     }
 
-    fun onSpatialContextUpdated(spatialStamp: String?) {
+    fun onToggleGroupByLocation(enabled: Boolean) {
+        if (!mutableUiState.value.consentGranted) return
+        mutableUiState.update { it.copy(groupByLocation = enabled) }
+    }
+
+    fun onSpatialContextUpdated(spatialStamp: String?, geoRef: NoteGeoRef? = null) {
         mutableUiState.update {
-            it.copy(currentSpatialStamp = spatialStamp?.trim()?.takeIf { value -> value.isNotEmpty() })
+            it.copy(
+                currentSpatialStamp = spatialStamp?.trim()?.takeIf { value -> value.isNotEmpty() },
+                currentGeoRef = geoRef
+            )
         }
     }
 
@@ -134,12 +149,14 @@ class NotesViewModel(
 
         mutableUiState.update { it.copy(isSaving = true, validationHint = null, statusNotice = null) }
         val activeStamp = current.currentSpatialStamp.takeIf { current.includeSpatialStamp }
+        val activeGeoRef = current.currentGeoRef.takeIf { current.includeSpatialStamp }
         scope.launch {
             when (
                 val outcome = interactors.saveNoteUseCase.execute(
                     SaveNoteRequest(
                         text = current.draftText,
                         spatialStamp = activeStamp,
+                        geoRef = activeGeoRef,
                         mediaAttachments = current.pendingAttachments
                     )
                 )
@@ -183,8 +200,10 @@ class NotesViewModel(
         scope.launch {
             interactors.deleteNoteUseCase.execute(noteId)
             mutableUiState.update { state ->
+                val remaining = state.notes.filterNot { it.id == noteId }
                 state.copy(
-                    notes = state.notes.filterNot { it.id == noteId },
+                    notes = remaining,
+                    groupedNotes = NoteGeoClusterer.groupByProximity(remaining),
                     mediaDisplayStates = state.mediaDisplayStates - removedMediaIds.toSet()
                 )
             }
@@ -225,6 +244,7 @@ class NotesViewModel(
                 state.copy(
                     isLoading = false,
                     notes = result.notes,
+                    groupedNotes = NoteGeoClusterer.groupByProximity(result.notes),
                     quarantinedCount = result.quarantinedCount
                 )
             }
