@@ -36,34 +36,40 @@ class EmergencyServicesViewModelTest {
     }
 
     @Test
-    fun `opens dialog loads nearest police and A&E and selects place to inspect address and phone`() {
+    fun `pressing EMS button plots police and A&E on map and tapping pin reveals phone and address`() {
         val sample = sampleServices()
         val vm = EmergencyServicesViewModel(
             findNearestUseCase = FindNearestEmergencyServicesUseCase(FakeRepo(Result.success(sample))),
             externalScope = testScope
         )
 
-        vm.onOpenAndSearch(knownLatitude = 51.7533, knownLongitude = -1.2540)
+        // Pressing EMS button plots both pins on the map without opening a detail popup
+        vm.onToggleOverlay(knownLatitude = 51.7533, knownLongitude = -1.2540)
 
-        val state = vm.uiState.value
-        assertTrue(state.isDialogVisible)
-        assertFalse(state.isLoading)
-        assertNull(state.errorMessage)
-        assertEquals(sample, state.services)
-        assertNull(state.selectedPlace)
+        val plotted = vm.uiState.value
+        assertTrue(plotted.isOverlayVisible)
+        assertFalse(plotted.isLoading)
+        assertNull(plotted.errorMessage)
+        assertNull(plotted.selectedPlace)
+        assertEquals(2, plotted.visiblePlaces.size)
+        assertEquals(1L, plotted.mapFitTrigger)
 
-        // Clicking on Police Station brings up its details (address & phone)
+        // Tapping the Police pin on the map brings up its address & phone number
         val police = requireNotNull(sample.policeStation)
         vm.onSelectPlace(police)
         assertEquals(police, vm.uiState.value.selectedPlace)
         assertEquals("St Aldate's, Oxford OX1 1SZ", vm.uiState.value.selectedPlace?.address)
         assertEquals("101", vm.uiState.value.selectedPlace?.phoneNumber)
 
+        // Closing the detail popup keeps the pins visible on the map
         vm.onClearSelectedPlace()
         assertNull(vm.uiState.value.selectedPlace)
+        assertTrue(vm.uiState.value.isOverlayVisible)
 
-        vm.onDismiss()
-        assertFalse(vm.uiState.value.isDialogVisible)
+        // Pressing the EMS button again toggles pins off the map
+        vm.onToggleOverlay(knownLatitude = 51.7533, knownLongitude = -1.2540)
+        assertFalse(vm.uiState.value.isOverlayVisible)
+        assertTrue(vm.uiState.value.visiblePlaces.isEmpty())
     }
 
     @Test
@@ -98,14 +104,15 @@ class EmergencyServicesViewModelTest {
             externalScope = testScope
         )
 
-        vm.onOpenAndSearch(knownLatitude = null, knownLongitude = null)
+        vm.onToggleOverlay(knownLatitude = null, knownLongitude = null)
 
         assertEquals(51.7533, queriedLat)
-        assertEquals(sample, vm.uiState.value.services)
+        assertTrue(vm.uiState.value.isOverlayVisible)
+        assertEquals(2, vm.uiState.value.visiblePlaces.size)
     }
 
     @Test
-    fun `surfaces calm error message when repository fails`() {
+    fun `surfaces calm error message and hides overlay when repository fails`() {
         val vm = EmergencyServicesViewModel(
             findNearestUseCase = FindNearestEmergencyServicesUseCase(
                 FakeRepo(Result.failure(IOException("Offline")))
@@ -113,8 +120,9 @@ class EmergencyServicesViewModelTest {
             externalScope = testScope
         )
 
-        vm.onOpenAndSearch(51.7533, -1.2540)
+        vm.onToggleOverlay(51.7533, -1.2540)
 
+        assertFalse(vm.uiState.value.isOverlayVisible)
         assertFalse(vm.uiState.value.isLoading)
         assertEquals("Offline", vm.uiState.value.errorMessage)
     }

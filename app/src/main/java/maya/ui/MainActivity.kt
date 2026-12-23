@@ -67,6 +67,7 @@ import maya.data.share.AndroidContactPickerParser
 import maya.data.share.AndroidShareIntentDispatcher
 import maya.data.share.AndroidShareSnapshotCapturer
 import maya.domain.cache.ColdStartCacheSweeper
+import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.notes.NoteGeoRef
 import maya.domain.share.BuildLocationSharePayloadUseCase
 import maya.domain.share.CaptureHighPassShareBundleUseCase
@@ -479,6 +480,7 @@ private fun ConsentedGuidanceHost(
 ) {
     val onboardingState by viewModels.onboarding.uiState.collectAsState()
     val guidanceState by viewModels.guidance.uiState.collectAsState()
+    val emergencyState by viewModels.emergency.uiState.collectAsState()
     var hasPromptedOnLaunch by remember { mutableStateOf(false) }
     var isNotesModalVisible by remember { mutableStateOf(false) }
 
@@ -488,7 +490,6 @@ private fun ConsentedGuidanceHost(
         reportPermissionResult(activity, results, viewModels.guidance)
         viewModels.onboarding.onRuntimePermissionsResolved()
     }
-
     SyncGuidancePermissionsEffect(
         activity = activity,
         config = PermissionSyncConfig(
@@ -500,8 +501,8 @@ private fun ConsentedGuidanceHost(
         ),
         actions = PermissionSyncActions(
             onMarkPrompted = { hasPromptedOnLaunch = true },
-            onLaunchRequest = { cameraGranted, locationGranted ->
-                viewModels.guidance.onPermissionPromptStarted(cameraGranted, locationGranted)
+            onLaunchRequest = { cam, loc ->
+                viewModels.guidance.onPermissionPromptStarted(cam, loc)
                 permissionLauncher.launch(REQUIRED_PERMISSIONS)
             },
             onPermissionsAlreadyResolved = viewModels.onboarding::onRuntimePermissionsResolved
@@ -509,34 +510,31 @@ private fun ConsentedGuidanceHost(
         guidanceViewModel = viewModels.guidance
     )
     HudContactPickerHost.ObserveContactPickerEffect(
-        activity = activity,
-        pendingChannel = guidanceState.pendingContactPickChannel,
-        requestNonce = guidanceState.contactPickerRequestNonce,
-        guidanceViewModel = viewModels.guidance
+        activity,
+        guidanceState.pendingContactPickChannel,
+        guidanceState.contactPickerRequestNonce,
+        viewModels.guidance
     )
     LocalNotesModalHost.SyncSpatialContext(guidanceState = guidanceState, notesViewModel = viewModels.notes)
 
-    val triggerEmergencySearch = {
-        val loc = guidanceState.resolvedLocation
-        viewModels.emergency.onOpenAndSearch(loc?.latitude, loc?.longitude)
-    }
+    val loc = guidanceState.resolvedLocation
+    val openers = GuidanceOverlayOpeners(
+        onOpenNotes = { if (guidanceState.consentGranted) isNotesModalVisible = true },
+        onOpenEmergency = {
+            if (guidanceState.consentGranted) viewModels.emergency.onToggleOverlay(loc?.latitude, loc?.longitude)
+        },
+        onEmergencyPlaceTapped = viewModels.emergency::onSelectPlace
+    )
     val callbacks = buildGuidanceCallbacks(
-        guidanceState = guidanceState,
-        guidanceViewModel = viewModels.guidance,
-        onOpenByokSettings = viewModels.onboarding::openByokSettings,
-        onRequestPermissions = { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
-        openers = GuidanceOverlayOpeners(
-            onOpenNotes = { if (guidanceState.consentGranted) isNotesModalVisible = true },
-            onOpenEmergency = { if (guidanceState.consentGranted) triggerEmergencySearch() }
-        )
+        guidanceState,
+        viewModels.guidance,
+        viewModels.onboarding::openByokSettings,
+        { permissionLauncher.launch(REQUIRED_PERMISSIONS) },
+        openers
     )
-    GuidanceScreen(uiState = guidanceState, cameraCaptureService = cameraCaptureService, callbacks = callbacks)
-    LocalNotesModalHost.RenderAuxiliaryModals(
-        isNotesVisible = isNotesModalVisible && guidanceState.consentGranted,
-        viewModels = viewModels,
-        onDismissNotes = { isNotesModalVisible = false },
-        onRetryEmergency = triggerEmergencySearch
-    )
+    GuidanceScreen(guidanceState, cameraCaptureService, callbacks, emergencyState = emergencyState)
+    val showNotes = isNotesModalVisible && guidanceState.consentGranted
+    LocalNotesModalHost.RenderAuxiliaryModals(showNotes, viewModels) { isNotesModalVisible = false }
 }
 
 private object LocalNotesModalHost {
@@ -572,16 +570,12 @@ private object LocalNotesModalHost {
     fun RenderAuxiliaryModals(
         isNotesVisible: Boolean,
         viewModels: MainActivityViewModels,
-        onDismissNotes: () -> Unit,
-        onRetryEmergency: () -> Unit
+        onDismissNotes: () -> Unit
     ) {
         val emergencyState by viewModels.emergency.uiState.collectAsState()
         EmergencyServicesDialog(
-            uiState = emergencyState,
-            onSelectPlace = viewModels.emergency::onSelectPlace,
-            onClearSelectedPlace = viewModels.emergency::onClearSelectedPlace,
-            onRetry = onRetryEmergency,
-            onDismiss = viewModels.emergency::onDismiss
+            selectedPlace = emergencyState.selectedPlace,
+            onDismiss = viewModels.emergency::onClearSelectedPlace
         )
         if (!isNotesVisible) return
         val notesState by viewModels.notes.uiState.collectAsState()
@@ -644,7 +638,8 @@ private object HudContactPickerHost {
 
 private data class GuidanceOverlayOpeners(
     val onOpenNotes: () -> Unit,
-    val onOpenEmergency: () -> Unit
+    val onOpenEmergency: () -> Unit,
+    val onEmergencyPlaceTapped: (EmergencyServicePlace) -> Unit
 )
 
 @Composable
@@ -701,7 +696,8 @@ private fun buildGuidanceCallbacks(
         onHudShareConfirmSend = guidanceViewModel::onHudShareConfirmSend,
         onHudShareDismiss = guidanceViewModel::onHudShareDismiss,
         onOpenNotesClick = openers.onOpenNotes,
-        onOpenEmergencyClick = openers.onOpenEmergency
+        onOpenEmergencyClick = openers.onOpenEmergency,
+        onEmergencyPlaceTapped = openers.onEmergencyPlaceTapped
     )
 }
 

@@ -46,8 +46,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.mayaguideme.service.camera.CameraCaptureService
+import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.share.ShareChannel
 import maya.domain.spatial.MapSafeAreaOffsetCalculator
+import maya.ui.emergency.EmergencyServicesUiState
 
 private val THUMBNAIL_SIZE = 100.dp
 private val INLINE_SPINNER_SIZE = 14.dp
@@ -124,7 +126,8 @@ data class GuidanceScreenCallbacks(
     val onHudShareConfirmSend: () -> Unit = {},
     val onHudShareDismiss: () -> Unit = {},
     val onOpenNotesClick: () -> Unit = {},
-    val onOpenEmergencyClick: () -> Unit = {}
+    val onOpenEmergencyClick: () -> Unit = {},
+    val onEmergencyPlaceTapped: (EmergencyServicePlace) -> Unit = {}
 )
 
 /**
@@ -142,9 +145,18 @@ fun GuidanceScreen(
     uiState: GuidanceUiState,
     cameraCaptureService: CameraCaptureService,
     callbacks: GuidanceScreenCallbacks,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emergencyState: EmergencyServicesUiState = EmergencyServicesUiState()
 ) {
     val topActions = remember(callbacks) { GuidanceTopOverlaySupport.topActions(callbacks) }
+    val bottomActions = remember(callbacks) {
+        GuidanceBottomOverlayActions(
+            onFindMeClick = callbacks.onFindMeClick,
+            onOpenCameraClick = callbacks.onOpenCameraClick,
+            onOpenNotesClick = callbacks.onOpenNotesClick,
+            onOpenEmergencyClick = callbacks.onOpenEmergencyClick
+        )
+    }
     var screenHeightPx by remember { mutableFloatStateOf(0f) }
     var rootTopInRoot by remember { mutableFloatStateOf(0f) }
     var topOverlayBottomPx by remember { mutableFloatStateOf(0f) }
@@ -154,48 +166,39 @@ fun GuidanceScreen(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .onGloballyPositioned { coords ->
-                screenHeightPx = coords.size.height.toFloat()
-                rootTopInRoot = coords.positionInRoot().y
-            }
+        modifier = modifier.fillMaxSize().onGloballyPositioned { coords ->
+            screenHeightPx = coords.size.height.toFloat()
+            rootTopInRoot = coords.positionInRoot().y
+        }
     ) {
-        OsmDroidMapHost(uiState = uiState, modifier = Modifier.fillMaxSize(), safeArea = safeArea)
+        OsmDroidMapHost(
+            uiState = uiState,
+            modifier = Modifier.fillMaxSize(),
+            safeArea = safeArea,
+            emergencyOverlay = EmergencyMapOverlayState(
+                places = emergencyState.visiblePlaces,
+                mapFitTrigger = emergencyState.mapFitTrigger,
+                onPlaceTapped = callbacks.onEmergencyPlaceTapped
+            )
+        )
         GuidanceTopOverlay(
             uiState = uiState,
             actions = topActions,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .safeDrawingPadding()
-                .padding(16.dp)
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().safeDrawingPadding().padding(16.dp)
                 .onGloballyPositioned { coords ->
                     topOverlayBottomPx = (coords.boundsInRoot().bottom - rootTopInRoot).coerceAtLeast(0f)
                 }
         )
         GuidanceBottomOverlay(
             uiState = uiState,
-            actions = GuidanceBottomOverlayActions(
-                onFindMeClick = callbacks.onFindMeClick,
-                onOpenCameraClick = callbacks.onOpenCameraClick,
-                onOpenNotesClick = callbacks.onOpenNotesClick,
-                onOpenEmergencyClick = callbacks.onOpenEmergencyClick
-            ),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .safeDrawingPadding()
-                .padding(16.dp)
+            emergencyState = emergencyState,
+            actions = bottomActions,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().safeDrawingPadding().padding(16.dp)
                 .onGloballyPositioned { coords ->
                     bottomOverlayTopPx = (coords.boundsInRoot().top - rootTopInRoot).coerceAtLeast(0f)
                 }
         )
-        GuidanceModalOverlays(
-            uiState = uiState,
-            cameraCaptureService = cameraCaptureService,
-            callbacks = callbacks
-        )
+        GuidanceModalOverlays(uiState = uiState, cameraCaptureService = cameraCaptureService, callbacks = callbacks)
     }
 }
 
@@ -344,8 +347,19 @@ private object GuidanceTopOverlaySupport {
     @Composable
     fun BottomActionButtonsRow(
         uiState: GuidanceUiState,
+        isEmergencyActive: Boolean,
         actions: GuidanceBottomOverlayActions
     ) {
+        val emsContainer = if (isEmergencyActive) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.errorContainer
+        }
+        val emsContent = if (isEmergencyActive) {
+            MaterialTheme.colorScheme.onError
+        } else {
+            MaterialTheme.colorScheme.onErrorContainer
+        }
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -368,12 +382,12 @@ private object GuidanceTopOverlaySupport {
                 FilledTonalIconButton(
                     onClick = actions.onOpenEmergencyClick,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        containerColor = emsContainer,
+                        contentColor = emsContent
                     ),
                     modifier = Modifier.testTag(GuidanceTopOverlayTags.OPEN_EMERGENCY_BUTTON)
                 ) {
-                    Icon(Icons.Default.LocalHospital, contentDescription = "Nearest Police & A&E")
+                    Icon(Icons.Default.LocalHospital, contentDescription = "Show nearest Police & A&E on map")
                 }
             }
         }
@@ -570,6 +584,7 @@ private data class GuidanceBottomOverlayActions(
 @Composable
 private fun GuidanceBottomOverlay(
     uiState: GuidanceUiState,
+    emergencyState: EmergencyServicesUiState,
     actions: GuidanceBottomOverlayActions,
     modifier: Modifier = Modifier
 ) {
@@ -589,6 +604,15 @@ private fun GuidanceBottomOverlay(
             }
         }
 
+        val emsNotice = emergencyState.errorMessage ?: emergencyState.statusMessage
+        emsNotice?.let { notice ->
+            StatusBadgeCard(
+                text = notice,
+                isError = emergencyState.errorMessage != null,
+                showSpinner = emergencyState.isLoading
+            )
+        }
+
         val compassText = when {
             uiState.compassHeadingLabel != null -> "Heading: ${uiState.compassHeadingLabel}"
             uiState.isCompassUnavailable -> "Compass sensor unavailable"
@@ -603,6 +627,7 @@ private fun GuidanceBottomOverlay(
 
         GuidanceTopOverlaySupport.BottomActionButtonsRow(
             uiState = uiState,
+            isEmergencyActive = emergencyState.isOverlayVisible,
             actions = actions
         )
     }

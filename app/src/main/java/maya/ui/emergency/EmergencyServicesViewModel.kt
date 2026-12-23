@@ -11,16 +11,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServicesResult
+import maya.domain.emergency.NearbyEmergencyServices
 import maya.domain.location.LocationProvider
 import maya.domain.model.GuidanceResult
 import maya.domain.model.TelemetryValidators
 import maya.domain.usecase.FindNearestEmergencyServicesUseCase
 
 /**
- * MVVM + UDF ViewModel driving the Nearest Police Station & Nearest A&E dialog.
+ * MVVM + UDF ViewModel driving the map-plotted Nearest Police Station & Nearest A&E pins.
  *
- * Uses the latest known coordinates when available, or requests a single on-demand GPS fix via
- * [LocationProvider] if the user taps the Emergency button before tapping Find Me.
+ * Pressing the EMS button toggles pins on the map (fetching on demand if not yet shown).
+ * Tapping a pin on the map selects that [EmergencyServicePlace] to reveal its address and phone.
  */
 class EmergencyServicesViewModel(
     private val findNearestUseCase: FindNearestEmergencyServicesUseCase,
@@ -34,48 +35,15 @@ class EmergencyServicesViewModel(
 
     private var activeSearchJob: Job? = null
 
-    fun onOpenAndSearch(
+    fun onToggleOverlay(
         knownLatitude: Double?,
         knownLongitude: Double?
     ) {
-        activeSearchJob?.cancel()
-        mutableUiState.update {
-            it.copy(
-                isDialogVisible = true,
-                isLoading = true,
-                selectedPlace = null,
-                errorMessage = null
-            )
-        }
-        activeSearchJob = scope.launch {
-            val coords = resolveCoordinates(knownLatitude, knownLongitude)
-            when (val result = findNearestUseCase.execute(coords?.first, coords?.second)) {
-                is EmergencyServicesResult.Success -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            services = result.services,
-                            errorMessage = null
-                        )
-                    }
-                }
-                EmergencyServicesResult.NoLocationAvailable -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            errorMessage = NO_LOCATION_MESSAGE
-                        )
-                    }
-                }
-                is EmergencyServicesResult.Unavailable -> {
-                    mutableUiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            errorMessage = result.message
-                        )
-                    }
-                }
-            }
+        val current = mutableUiState.value
+        if (current.isOverlayVisible && !current.isLoading) {
+            onHideOverlay()
+        } else {
+            searchAndPlotOnMap(knownLatitude, knownLongitude)
         }
     }
 
@@ -91,13 +59,64 @@ class EmergencyServicesViewModel(
         }
     }
 
-    fun onDismiss() {
+    fun onHideOverlay() {
         activeSearchJob?.cancel()
         mutableUiState.update { state ->
             state.copy(
-                isDialogVisible = false,
+                isOverlayVisible = false,
                 isLoading = false,
-                selectedPlace = null
+                selectedPlace = null,
+                statusMessage = null,
+                errorMessage = null
+            )
+        }
+    }
+
+    private fun searchAndPlotOnMap(
+        knownLatitude: Double?,
+        knownLongitude: Double?
+    ) {
+        activeSearchJob?.cancel()
+        mutableUiState.update {
+            it.copy(
+                isOverlayVisible = true,
+                isLoading = true,
+                selectedPlace = null,
+                statusMessage = LOADING_MESSAGE,
+                errorMessage = null
+            )
+        }
+        activeSearchJob = scope.launch {
+            val coords = resolveCoordinates(knownLatitude, knownLongitude)
+            when (val result = findNearestUseCase.execute(coords?.first, coords?.second)) {
+                is EmergencyServicesResult.Success -> applySuccess(result.services)
+                EmergencyServicesResult.NoLocationAvailable -> applyFailure(NO_LOCATION_MESSAGE)
+                is EmergencyServicesResult.Unavailable -> applyFailure(result.message)
+            }
+        }
+    }
+
+    private fun applySuccess(services: NearbyEmergencyServices) {
+        val foundAny = services.policeStation != null || services.accidentAndEmergency != null
+        mutableUiState.update { state ->
+            state.copy(
+                isOverlayVisible = foundAny,
+                isLoading = false,
+                services = services,
+                statusMessage = if (foundAny) PINS_SHOWN_HINT else null,
+                errorMessage = if (foundAny) null else NONE_FOUND_MESSAGE,
+                mapFitTrigger = if (foundAny) state.mapFitTrigger + 1L else state.mapFitTrigger
+            )
+        }
+    }
+
+    private fun applyFailure(message: String) {
+        mutableUiState.update { state ->
+            state.copy(
+                isOverlayVisible = false,
+                isLoading = false,
+                statusMessage = null,
+                errorMessage = message
             )
         }
     }
@@ -118,6 +137,9 @@ class EmergencyServicesViewModel(
     }
 
     companion object {
+        const val LOADING_MESSAGE = "Finding nearest Police & A&E…"
+        const val PINS_SHOWN_HINT = "Police & A&E shown on map — tap a pin for address & phone"
+        const val NONE_FOUND_MESSAGE = "No Police Station or A&E found nearby."
         const val NO_LOCATION_MESSAGE =
             "No GPS location available yet. Enable Location or tap Find Me first."
     }
