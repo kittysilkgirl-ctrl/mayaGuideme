@@ -16,6 +16,7 @@ data class EmergencyServicePlace(
     val distanceMeters: Double,
     val address: String? = null,
     val phoneNumber: String? = null,
+    val phoneLabel: String? = null,
     val hasConfirmedAeDepartment: Boolean = false
 )
 
@@ -29,21 +30,32 @@ enum class EmergencyServiceType {
 
 /**
  * Combined lookup snapshot containing the closest Police Station and closest A&E (or hospital
- * fallback) within [searchRadiusMeters].
+ * fallback) within [searchRadiusMeters], plus cache provenance metadata.
  */
 data class NearbyEmergencyServices(
     val policeStation: EmergencyServicePlace?,
     val accidentAndEmergency: EmergencyServicePlace?,
-    val searchRadiusMeters: Int
-)
+    val searchRadiusMeters: Int,
+    val source: EmergencyPoiDataSourceType = EmergencyPoiDataSourceType.LIVE,
+    val cachedAtEpochMs: Long? = null
+) {
+    fun sortedPlaces(): List<EmergencyServicePlace> =
+        listOfNotNull(policeStation, accidentAndEmergency).sortedBy { it.distanceMeters }
+
+    fun hasAnyPlace(): Boolean = policeStation != null || accidentAndEmergency != null
+}
 
 /**
- * Typed UDF-friendly outcome returned by [maya.domain.usecase.FindNearestEmergencyServicesUseCase].
+ * Typed UDF-friendly outcome returned by [maya.domain.usecase.LoadNearbyEmergencyServicesUseCase]
+ * and [maya.domain.usecase.FindNearestEmergencyServicesUseCase].
  */
 sealed interface EmergencyServicesResult {
     data class Success(val services: NearbyEmergencyServices) : EmergencyServicesResult
     data object NoLocationAvailable : EmergencyServicesResult
-    data class Unavailable(val message: String) : EmergencyServicesResult
+    data class Unavailable(
+        val message: String,
+        val failure: EmergencyLookupFailure? = null
+    ) : EmergencyServicesResult
 }
 
 /**

@@ -3,7 +3,7 @@ okf_version: "0.1"
 project: "mayaGuideme"
 display_name: "Maya Guide Me"
 status: "active-prototype"
-updated_at: "2026-12-22T01:35:00Z"
+updated_at: "2026-12-24T19:41:00Z"
 source_remote: "gdrive:thinkpad-dev/mayaGuideme/src"
 ---
 
@@ -60,6 +60,9 @@ This `index.md` is the progressive-disclosure entry point for AI collaborators a
 ### Map Safe-Area Centering, Accuracy Bounding Box & Encrypted Local Notes (`DEC-011`, `DEC-012`)
 - `.okf/requirements/map-usability-and-accuracy-bounding-box.yaml` (`approved`) — Dynamic `onGloballyPositioned` safe-area vertical map centering (`offsetY`) below the top overlay without overriding manual user panning, plus a true geodesic `2R × 2R` `±accuracy` bounding box (`>= 2.0 m`) with a 1px hairline border and subtle dimmed outer scrim.
 - `.okf/requirements/local-notes-and-encrypted-media-storage.yaml` (`approved`) — 100% on-device encrypted note-taking (`filesDir/encrypted_notes/`, Tink AEAD) and `StreamingAead` (`AES256_GCM_HKDF_4KB`) local media blobs (`filesDir/encrypted_media/<mediaId>.enc`) with backup/transfer exclusions and surgical corruption isolation.
+
+### Emergency Services (Police & A&E) Overlay Resilience & Local Caching (`DEC-013` / Spec `DEC-007`)
+- `.okf/requirements/emergency-services-overlay-resilience-and-caching.yaml` (`approved`) — Ordered Overpass mirror failover (`overpass-api.de -> overpass.kumi.systems -> maps.mail.ru/osm/tools/overpass`) with bounded backoff & 18s budget, explicit `MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)` User-Agent, `nwr` + `out center tags;` queries (`10 km -> 20 km` category fallback), Tink AES-256 encrypted local spatial POI cache (`24h` fresh / `7d` stale, Auto Backup excluded), and `1.5 s` debounced auto-refresh on validated Wi-Fi -> 5G network transitions.
 
 ## Current Milestone Snapshot (2026-11-24)
 - **Implemented:** CameraX `ImageCapture` service (`CameraCaptureService`), upright bitmap rotation with safe `ImageProxy` closing, `MainActivity` Compose UI with runtime `CAMERA` permission handling, `"Location"` trigger button, and prototype top-end floating landmark preview `Card` (`140.dp x 180.dp`, to be replaced by `100.dp x 100.dp` grayscale thumbnail).

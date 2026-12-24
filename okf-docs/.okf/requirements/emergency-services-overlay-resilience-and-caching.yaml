@@ -1,0 +1,166 @@
+---
+okf_version: "0.1"
+type: "requirement"
+id: "emergency-services-overlay-resilience-and-caching"
+project: "mayaGuideme"
+status: "approved"
+priority: "high"
+updated_at: "2026-12-24T19:41:00Z"
+decision_ref: "DEC-013 (Spec Ref: DEC-007)"
+map_sdk: "org.osmdroid:osmdroid-android:6.1.20"
+---
+
+feature:
+  name: "Emergency Services (Police & A&E) Map Overlay Resilience, Mirror Failover & Local Caching"
+  description: >
+    Ensure the Maya guide me Police & A&E map overlay stays reliable on shared or
+    rate-limited NAT Wi-Fi (such as hotel Wi-Fi) as well as 5G/mobile data. Eliminates
+    single-attempt Overpass failures by adding ordered mirror failover with bounded
+    backoff, an explicit MayaGuideMe User-Agent, complete node/way/relation OSM queries
+    so Police stations are not missed when A&E renders, and a local on-device spatial
+    cache that serves recent nearby pins before ever surfacing the unreachable banner.
+
+context:
+  application_state: "running"
+  role: "application user"
+
+architecture_constraints:
+  pattern: "Clean Architecture + MVVM + UDF"
+  domain_models: "app/src/main/java/maya/domain/emergency/EmergencyServicePoi.kt"
+  domain_repository: "app/src/main/java/maya/domain/emergency/EmergencyServicesRepository.kt"
+  domain_use_case: "app/src/main/java/maya/domain/usecase/LoadNearbyEmergencyServicesUseCase.kt"
+  data_repository: "app/src/main/java/maya/data/emergency/EmergencyServicesRepositoryImpl.kt"
+  remote_data_source: "app/src/main/java/maya/data/emergency/OverpassEmergencyServicesDataSource.kt"
+  local_cache_store: "app/src/main/java/maya/data/emergency/EncryptedEmergencyPoiCacheStore.kt"
+  ui_state: "app/src/main/java/maya/ui/guidance/GuidanceUiState.kt"
+  view_model: "app/src/main/java/maya/ui/guidance/GuidanceViewModel.kt"
+  rules:
+    - "No Android framework, OkHttp, or OSMDroid imports inside maya.domain.emergency.* or LoadNearbyEmergencyServicesUseCase."
+    - "Inject a Clock / QuotaClock seam for cache TTL evaluation and a DelayProvider seam for deterministic retry/backoff unit tests."
+    - "Never use EncryptedSharedPreferences or SQLite/Room; persist the local spatial POI cache as an atomic Tink AES-256 encrypted JSON file excluded from Android Auto Backup."
+    - "Attach explicit User-Agent header 'MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)' on every outbound Overpass request."
+    - "Query OSM node, way, and relation elements with 'out center tags;' for both Police stations and A&E hospitals so building polygons and campuses are never dropped."
+    - "Do not block or degrade local GPS fix, IMU compass heading, or OSMDroid map tile rendering if emergency POI lookup fails."
+
+scenarios:
+  - number: 1
+    id: "primary-lookup-returns-both-police-and-ae-pins"
+    name: "Successful lookup renders both Police stations and A&E hospitals within radius"
+    status: "implemented"
+    given:
+      - "A location fix is active on GuidanceScreen (e.g. 51.79477, -1.28262)"
+      - "The user toggles the Police & A&E overlay on"
+      - "An Overpass endpoint returns valid OSM node, way, and relation elements for Police stations and A&E hospitals"
+    when:
+      - "LoadNearbyEmergencyServicesUseCase executes for the active fix"
+    then:
+      - "The Overpass query requests node, way, and relation elements with 'out center tags;' across a radius sufficient to capture edge-of-city stations (initial 10 km, expanding once to 20 km if either Police or A&E category returns zero results)"
+      - "Both Police and A&E pins render on OsmDroidMapHost with distance labels sorted nearest-first"
+      - "Tapping any pin opens its address and phone details cleanly"
+      - "The result set is persisted to EncryptedEmergencyPoiCacheStore keyed by rounded spatial grid cell (~1 km) with the current timestamp"
+      - "The status pill reads 'Police & A&E shown on map — tap a pin for address & phone'"
+
+  - number: 2
+    id: "mirror-failover-and-backoff-on-shared-wifi-429-or-timeout"
+    name: "Automatic mirror failover recovers cleanly from HTTP 429, 503, 504, or timeout on shared Wi-Fi"
+    status: "implemented"
+    given:
+      - "The device is connected to shared NAT Wi-Fi (e.g. hotel Wi-Fi)"
+      - "The primary Overpass mirror returns HTTP 429 Too Many Requests or times out after 6 seconds"
+      - "The secondary Overpass mirror returns HTTP 200 with valid Police and A&E JSON"
+    when:
+      - "EmergencyServicesRepositoryImpl fetches nearby emergency services"
+    then:
+      - "OverpassEmergencyServicesDataSource does not immediately emit an error banner on the first mirror failure"
+      - "It applies bounded backoff (e.g. 400 ms) and fails over sequentially across the configured mirror pool (overpass-api.de -> overpass.kumi.systems -> maps.mail.ru/osm/tools/overpass)"
+      - "The secondary mirror succeeds and renders the Police & A&E pins transparently"
+      - "Total wall-clock budget across all mirrors is capped at 18 seconds so the UI never hangs"
+
+  - number: 3
+    id: "serve-fresh-cache-without-network-hit"
+    name: "Fresh local spatial cache serves nearby Police & A&E immediately without hitting Overpass"
+    status: "implemented"
+    given:
+      - "EncryptedEmergencyPoiCacheStore holds a valid entry for the active ~1 km spatial cell recorded less than 24 hours ago"
+    when:
+      - "The user toggles the Police & A&E overlay on or re-opens the app in the same area"
+    then:
+      - "EmergencyServicesRepositoryImpl returns the cached Police & A&E pins immediately with zero outbound Overpass calls"
+      - "Pins render instantly even on flaky hotel Wi-Fi"
+
+  - number: 4
+    id: "serve-stale-cache-gracefully-when-all-mirrors-fail"
+    name: "Stale local cache (24h–7d) serves pins with honest indicator when all mirrors fail"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "EncryptedEmergencyPoiCacheStore holds a cached entry for the active or nearest cell within 15 km that is between 24 hours and 7 days old"
+      - "Every configured Overpass mirror fails with HTTP 429, 5xx, or network timeout"
+    when:
+      - "LoadNearbyEmergencyServicesUseCase executes"
+    then:
+      - "The cached Police & A&E pins still render on the map instead of clearing the overlay"
+      - "A non-blocking calm notice indicates 'Showing saved nearby Police & A&E (offline/cached)' rather than 'Emergency services directory temporarily unreachable.'"
+
+  - number: 5
+    id: "honest-unreachable-banner-only-when-mirrors-and-cache-both-miss"
+    name: "Surface unreachable banner only after all mirrors fail and no local cache exists"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "EncryptedEmergencyPoiCacheStore has no usable entry within 15 km"
+      - "All Overpass mirrors return HTTP 429, 5xx, DNS failure, or timeout"
+    when:
+      - "LoadNearbyEmergencyServicesUseCase exhausts the mirror pool"
+    then:
+      - "GuidanceUiState emits the calm non-blocking banner 'Emergency services directory temporarily unreachable.' with a manual tap-to-retry action"
+      - "GPS fix, red 'X' marker, IMU heading pill, and OSMDroid base tiles remain fully operational with zero crash"
+
+  - number: 6
+    id: "auto-refresh-on-network-change-from-wifi-to-mobile"
+    name: "Switching from rate-limited Wi-Fi to 5G automatically refreshes an unreachable overlay"
+    status: "implemented"
+    given:
+      - "The Police & A&E overlay is active and currently displaying the unreachable banner or stale-cache notice after failing on Wi-Fi"
+    when:
+      - "Android ConnectivityManager reports a validated network transition (e.g. Wi-Fi to 5G)"
+    then:
+      - "GuidanceViewModel triggers a single debounced (1.5 s) background refresh"
+      - "On HTTP 200, the unreachable banner clears automatically and live Police & A&E pins render"
+
+  - number: 7
+    id: "skip-malformed-osm-elements-without-failing-batch"
+    name: "Malformed or incomplete individual OSM elements are skipped without poisoning valid results"
+    type: "negative"
+    status: "implemented"
+    given:
+      - "An Overpass JSON response contains 1 valid A&E hospital, 1 valid Police station, and 1 malformed element missing lat/lon and center coordinates"
+    when:
+      - "OverpassEmergencyServicesDataSource parses the payload"
+    then:
+      - "The malformed element is skipped cleanly"
+      - "Both valid POIs are returned and rendered"
+      - "JSON schema/parse errors are mapped to a distinct ParseFailure reason internally so tests never confuse a parser bug with a network outage"
+
+implementation_expectations:
+  pinned_dependencies_and_contracts:
+    http_client: "Existing OkHttp client with per-mirror connectTimeout=5s, readTimeout=6s, callTimeout=7s, and explicit User-Agent 'MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)'"
+    overpass_query_contract:
+      police_filter: "nwr['amenity'='police'](around:${radiusMeters},${lat},${lon});"
+      ae_filter: "nwr['amenity'='hospital']['emergency'='yes'](around:${radiusMeters},${lat},${lon}); nwr['amenity'='hospital']['healthcare:speciality'~'emergency'](around:${radiusMeters},${lat},${lon});"
+      output_clause: "out center tags;"
+      radius_policy: "Start at 10000m; if either category count == 0, run one fallback pass at 20000m."
+    mirror_pool_order:
+      - "https://overpass-api.de/api/interpreter"
+      - "https://overpass.kumi.systems/api/interpreter"
+      - "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+    optional_edge_proxy_note: "If maya-spatial-edge adds a cached GET /v1/emergency/nearby route in a later slice, register it as mirror index 0 behind the same EmergencyServicesDataSource interface."
+    storage: "Atomic Tink AES-256 encrypted JSON file in app internal filesDir (excluded from Android Auto Backup); max 20 spatial cells (LRU eviction), fresh TTL = 24h, stale fallback TTL = 7d."
+  failure_and_fallback_rules:
+    zero_silent_failure: "Differentiate NetworkTimeout, HttpRateLimited(429), HttpServerError(5xx), and ParseFailure internally; never swallow parser exceptions as unreachable in tests."
+    cancellation_hygiene: "Respect Kotlin coroutine CancellationException; never catch and convert cancellation into a retry or error banner."
+  test_traceability:
+    unit_tests:
+      - "OverpassEmergencyServicesDataSourceTest.kt -> Scenarios 1, 2, 7"
+      - "EmergencyServicesRepositoryImplTest.kt -> Scenarios 2, 3, 4, 5"
+      - "GuidanceViewModelEmergencyOverlayTest.kt -> Scenarios 1, 4, 5, 6"

@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalPolice
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +41,8 @@ import maya.domain.model.TelemetryValidators
 
 private val HEADER_ICON_SIZE = 24.dp
 private val SMALL_ICON_SIZE = 18.dp
+private val ENRICH_SPINNER_SIZE = 14.dp
+private val ENRICH_SPINNER_STROKE = 2.dp
 
 /**
  * Semantic Compose UI test tags for [EmergencyServicesDialog].
@@ -45,22 +50,29 @@ private val SMALL_ICON_SIZE = 18.dp
 object EmergencyServicesDialogTags {
     const val DETAIL_VIEW = "emergency_detail_view"
     const val CALL_BUTTON = "emergency_call_button"
+    const val ROUTE_BUTTON = "emergency_route_button"
 }
 
 /**
  * Focused detail popup shown when the user taps a Police Station or A&E pin on the map,
- * displaying its address/location, geodesic distance, and phone number with one-tap dialer launch.
+ * displaying its address/location (enriched online when available), geodesic distance,
+ * non-emergency phone number with one-tap dialer launch, and one-tap map routing (clicking
+ * anywhere on the dialog card or the primary route button plots the route on the map until
+ * `Find Me` or `Camera` is pressed again).
  */
 @Composable
 fun EmergencyServicesDialog(
     selectedPlace: EmergencyServicePlace?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isEnrichingDetails: Boolean = false,
+    onShowRoute: (EmergencyServicePlace) -> Unit = {}
 ) {
     if (selectedPlace == null) return
     val context = LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
+            onClick = { onShowRoute(selectedPlace) },
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(EmergencyServicesDialogTags.DETAIL_VIEW),
@@ -73,8 +85,13 @@ fun EmergencyServicesDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 PlaceDetailHeader(place = selectedPlace, onDismiss = onDismiss)
+                if (isEnrichingDetails) {
+                    EnrichmentStatusRow()
+                }
                 PlaceDetailBody(
                     place = selectedPlace,
+                    isEnrichingDetails = isEnrichingDetails,
+                    onShowRoute = { onShowRoute(selectedPlace) },
                     onDialNumber = { phone -> launchDialer(context, phone) }
                 )
                 Text(
@@ -84,6 +101,25 @@ fun EmergencyServicesDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun EnrichmentStatusRow() {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(ENRICH_SPINNER_SIZE),
+            strokeWidth = ENRICH_SPINNER_STROKE,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = "Looking up address & non-emergency phone…",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
     }
 }
 
@@ -140,25 +176,45 @@ private fun PlaceDetailHeader(
 @Composable
 private fun PlaceDetailBody(
     place: EmergencyServicePlace,
+    isEnrichingDetails: Boolean,
+    onShowRoute: () -> Unit,
     onDialNumber: (String) -> Unit
 ) {
     val coordsText = TelemetryValidators.formatLatLon(place.latitude, place.longitude)
+    val addressText = place.address
+        ?: if (isEnrichingDetails) "Looking up street address…" else "Address not listed"
+    val phoneLabel = place.phoneLabel ?: "Non-emergency phone"
+    val phoneText = place.phoneNumber
+        ?: if (isEnrichingDetails) "Looking up non-emergency number…" else "Phone number not listed"
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DetailInfoRow(
             icon = Icons.Default.Place,
             label = "Location & Address",
-            primaryText = place.address ?: "Address not listed in OpenStreetMap",
+            primaryText = addressText,
             secondaryText = coordsText
         )
         DetailInfoRow(
             icon = Icons.Default.Call,
-            label = "Phone",
-            primaryText = place.phoneNumber ?: "Phone number not listed in OpenStreetMap",
+            label = phoneLabel,
+            primaryText = phoneText,
             secondaryText = null
         )
+        Button(
+            onClick = onShowRoute,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(EmergencyServicesDialogTags.ROUTE_BUTTON)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Directions,
+                contentDescription = null,
+                modifier = Modifier.size(SMALL_ICON_SIZE).padding(end = 6.dp)
+            )
+            Text("Show Route on Map")
+        }
         place.phoneNumber?.let { phone ->
-            Button(
+            FilledTonalButton(
                 onClick = { onDialNumber(phone) },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -172,6 +228,11 @@ private fun PlaceDetailBody(
                 Text("Dial $phone")
             }
         }
+        Text(
+            text = "Tap dialog to plot route on map until Find Me or Camera is pressed.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
     }
 }
 

@@ -89,6 +89,7 @@ object GuidanceTopOverlayTags {
     const val LOCATION_READOUT_CARD = "guidance_location_readout_card"
     const val OPEN_NOTES_BUTTON = "guidance_open_notes_button"
     const val OPEN_EMERGENCY_BUTTON = "guidance_open_emergency_button"
+    const val EMERGENCY_RETRY_BANNER = "guidance_emergency_retry_banner"
 }
 
 /**
@@ -127,6 +128,7 @@ data class GuidanceScreenCallbacks(
     val onHudShareDismiss: () -> Unit = {},
     val onOpenNotesClick: () -> Unit = {},
     val onOpenEmergencyClick: () -> Unit = {},
+    val onRetryEmergencyClick: () -> Unit = {},
     val onEmergencyPlaceTapped: (EmergencyServicePlace) -> Unit = {}
 )
 
@@ -154,7 +156,8 @@ fun GuidanceScreen(
             onFindMeClick = callbacks.onFindMeClick,
             onOpenCameraClick = callbacks.onOpenCameraClick,
             onOpenNotesClick = callbacks.onOpenNotesClick,
-            onOpenEmergencyClick = callbacks.onOpenEmergencyClick
+            onOpenEmergencyClick = callbacks.onOpenEmergencyClick,
+            onRetryEmergencyClick = callbacks.onRetryEmergencyClick
         )
     }
     var screenHeightPx by remember { mutableFloatStateOf(0f) }
@@ -177,7 +180,9 @@ fun GuidanceScreen(
             safeArea = safeArea,
             emergencyOverlay = EmergencyMapOverlayState(
                 places = emergencyState.visiblePlaces,
+                activeRoute = emergencyState.activeRoute,
                 mapFitTrigger = emergencyState.mapFitTrigger,
+                routeFitTrigger = emergencyState.routeFitTrigger,
                 onPlaceTapped = callbacks.onEmergencyPlaceTapped
             )
         )
@@ -428,6 +433,61 @@ private object GuidanceTopOverlaySupport {
             )
         }
     }
+
+    @Composable
+    fun RenderEmergencyBadge(
+        emergencyState: EmergencyServicesUiState,
+        onRetryEmergencyClick: () -> Unit
+    ) {
+        val notice = emergencyState.errorMessage ?: emergencyState.statusMessage ?: return
+        val retryAction = if (emergencyState.canRetry && !emergencyState.isLoading) {
+            onRetryEmergencyClick
+        } else {
+            null
+        }
+        val displayText = if (retryAction != null) "$notice Tap to retry." else notice
+        StatusBadgeCard(
+            text = displayText,
+            isError = emergencyState.errorMessage != null,
+            modifier = if (retryAction != null) {
+                Modifier.testTag(GuidanceTopOverlayTags.EMERGENCY_RETRY_BANNER)
+            } else {
+                Modifier
+            },
+            showSpinner = emergencyState.isLoading || emergencyState.isLoadingRoute,
+            onClick = retryAction
+        )
+    }
+
+    @Composable
+    fun StatusBadgeContent(
+        text: String,
+        isError: Boolean,
+        showSpinner: Boolean
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (showSpinner) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(INLINE_SPINNER_SIZE),
+                    strokeWidth = INLINE_SPINNER_STROKE,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isError) {
+                    MaterialTheme.colorScheme.onError
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
+    }
 }
 
 @Composable
@@ -574,7 +634,8 @@ private data class GuidanceBottomOverlayActions(
     val onFindMeClick: () -> Unit,
     val onOpenCameraClick: () -> Unit,
     val onOpenNotesClick: () -> Unit,
-    val onOpenEmergencyClick: () -> Unit
+    val onOpenEmergencyClick: () -> Unit,
+    val onRetryEmergencyClick: () -> Unit = {}
 )
 
 /**
@@ -604,14 +665,10 @@ private fun GuidanceBottomOverlay(
             }
         }
 
-        val emsNotice = emergencyState.errorMessage ?: emergencyState.statusMessage
-        emsNotice?.let { notice ->
-            StatusBadgeCard(
-                text = notice,
-                isError = emergencyState.errorMessage != null,
-                showSpinner = emergencyState.isLoading
-            )
-        }
+        GuidanceTopOverlaySupport.RenderEmergencyBadge(
+            emergencyState = emergencyState,
+            onRetryEmergencyClick = actions.onRetryEmergencyClick
+        )
 
         val compassText = when {
             uiState.compassHeadingLabel != null -> "Heading: ${uiState.compassHeadingLabel}"
@@ -627,7 +684,9 @@ private fun GuidanceBottomOverlay(
 
         GuidanceTopOverlaySupport.BottomActionButtonsRow(
             uiState = uiState,
-            isEmergencyActive = emergencyState.isOverlayVisible,
+            isEmergencyActive = emergencyState.isOverlayActive ||
+                emergencyState.isOverlayVisible ||
+                emergencyState.activeRoute != null,
             actions = actions
         )
     }
@@ -661,45 +720,32 @@ private fun CompassHeadingPill(label: String) {
 
 /**
  * Compact status/error badge card displayed over the map, optionally rendering an inline
- * `14.dp` [CircularProgressIndicator] during background reconciliation without blocking map touch.
+ * `14.dp` [CircularProgressIndicator] during background reconciliation or acting as a manual
+ * tap-to-retry surface without blocking map touch.
  */
 @Composable
 private fun StatusBadgeCard(
     text: String,
     isError: Boolean,
-    showSpinner: Boolean = false
+    modifier: Modifier = Modifier,
+    showSpinner: Boolean = false,
+    onClick: (() -> Unit)? = null
 ) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (isError) {
-                MaterialTheme.colorScheme.error
-            } else {
-                MaterialTheme.colorScheme.surface
-            }
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (showSpinner) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(INLINE_SPINNER_SIZE),
-                    strokeWidth = INLINE_SPINNER_STROKE,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isError) {
-                    MaterialTheme.colorScheme.onError
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-            )
+    val colors = CardDefaults.cardColors(
+        containerColor = if (isError) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+    )
+    val elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+    if (onClick != null) {
+        Card(onClick = onClick, modifier = modifier, colors = colors, elevation = elevation) {
+            GuidanceTopOverlaySupport.StatusBadgeContent(text = text, isError = isError, showSpinner = showSpinner)
+        }
+    } else {
+        Card(modifier = modifier, colors = colors, elevation = elevation) {
+            GuidanceTopOverlaySupport.StatusBadgeContent(text = text, isError = isError, showSpinner = showSpinner)
         }
     }
 }

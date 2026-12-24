@@ -5,4 +5,6 @@
     <exclude domain="file" path="encrypted_notes/" />
     <exclude domain="file" path="encrypted_media/" />
     <exclude domain="sharedpref" path="maya_notes_tink_keyset_prefs.xml" />
+    <exclude domain="file" path="encrypted_emergency_cache/" />
+    <exclude domain="sharedpref" path="maya_emergency_tink_keyset_prefs.xml" />
 </full-backup-content>

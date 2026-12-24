@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import kotlin.math.hypot
 import maya.data.share.AndroidShareSnapshotCapturer
+import maya.domain.emergency.EmergencyRoute
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.spatial.MapCameraAction
 import maya.domain.spatial.MapCameraFollowController
@@ -44,11 +45,14 @@ data class MapViewportSafeArea(
 )
 
 /**
- * State and tap handler for interactive Police Station & A&E pins rendered on [OsmDroidMapHost].
+ * State and tap handler for interactive Police Station & A&E pins and active emergency route
+ * polyline rendered on [OsmDroidMapHost].
  */
 data class EmergencyMapOverlayState(
     val places: List<EmergencyServicePlace> = emptyList(),
+    val activeRoute: EmergencyRoute? = null,
     val mapFitTrigger: Long = 0L,
+    val routeFitTrigger: Long = 0L,
     val onPlaceTapped: (EmergencyServicePlace) -> Unit = {}
 )
 
@@ -77,6 +81,7 @@ private fun createOsmMapHolder(context: Context): OsmMapHolder {
     val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     val boundingBoxOverlay = MayaAccuracyBoundingBoxOverlay()
     val waypointsOverlay = MayaWaypointsOverlay(density)
+    val routeOverlay = MayaEmergencyRouteOverlay(density)
     val markerOverlay = MayaCrossMarkerOverlay(density)
     val emergencyOverlay = MayaEmergencyServicesOverlay(density)
     val followController = MapCameraFollowController()
@@ -91,6 +96,7 @@ private fun createOsmMapHolder(context: Context): OsmMapHolder {
         controller.setCenter(GeoPoint(0.0, 0.0))
         overlays.add(boundingBoxOverlay)
         overlays.add(waypointsOverlay)
+        overlays.add(routeOverlay)
         overlays.add(markerOverlay)
         overlays.add(emergencyOverlay)
         setOnTouchListener { _, event ->
@@ -111,10 +117,13 @@ private fun createOsmMapHolder(context: Context): OsmMapHolder {
     }
     return OsmMapHolder(
         mapView = mapView,
-        boundingBoxOverlay = boundingBoxOverlay,
-        waypointsOverlay = waypointsOverlay,
-        markerOverlay = markerOverlay,
-        emergencyOverlay = emergencyOverlay,
+        overlays = OsmMapOverlays(
+            boundingBox = boundingBoxOverlay,
+            waypoints = waypointsOverlay,
+            route = routeOverlay,
+            marker = markerOverlay,
+            emergency = emergencyOverlay
+        ),
         followController = followController
     )
 }
@@ -124,7 +133,8 @@ private fun createOsmMapHolder(context: Context): OsmMapHolder {
  * forwarding, safe-area vertical centering (`setMapCenterOffset`) below the top HUD card without
  * fighting manual user panning, geodesic `2R x 2R` hairline accuracy bounding box with outer
  * dimmed scrim (`>= 2.0` m), offline tile resilience, comparable waypoint markers (`#F48FB1`),
- * interactive Police & A&E pins, and custom Canvas `'X'` marker (`#E91E63`).
+ * active Police/A&E route polyline, interactive Police & A&E pins, and custom Canvas `'X'` marker
+ * (`#E91E63`).
  */
 @Composable
 fun OsmDroidMapHost(
@@ -183,23 +193,47 @@ private fun updateMapView(
     val targetPoint = uiState.resolvedLocation?.let { GeoPoint(it.latitude, it.longitude) }
     val accuracyMeters = uiState.reconciledFix?.accuracyMeters?.toDouble()
         ?: uiState.resolvedLocation?.confidenceMeters
-    val previousPoint = mapHolder.markerOverlay.location
+    val previousPoint = mapHolder.overlays.marker.location
 
-    mapHolder.boundingBoxOverlay.center = targetPoint
-    mapHolder.boundingBoxOverlay.accuracyMeters = accuracyMeters
-    mapHolder.markerOverlay.location = targetPoint
-    mapHolder.waypointsOverlay.primaryLocation = targetPoint
-    mapHolder.waypointsOverlay.waypoints = uiState.comparableWaypoints
-    mapHolder.waypointsOverlay.safeTopPx = safeArea.topOverlayBottomPx.takeIf { it > 0f }
-    mapHolder.waypointsOverlay.safeBottomPx = safeArea.bottomOverlayTopPx.takeIf { it > 0f }
-    mapHolder.emergencyOverlay.places = emergencyOverlay.places
-    mapHolder.emergencyOverlay.onPlaceTapped = emergencyOverlay.onPlaceTapped
+    mapHolder.overlays.boundingBox.center = targetPoint
+    mapHolder.overlays.boundingBox.accuracyMeters = accuracyMeters
+    mapHolder.overlays.marker.location = targetPoint
+    mapHolder.overlays.waypoints.primaryLocation = targetPoint
+    mapHolder.overlays.waypoints.waypoints = uiState.comparableWaypoints
+    mapHolder.overlays.waypoints.safeTopPx = safeArea.topOverlayBottomPx.takeIf { it > 0f }
+    mapHolder.overlays.waypoints.safeBottomPx = safeArea.bottomOverlayTopPx.takeIf { it > 0f }
+    mapHolder.overlays.route.route = emergencyOverlay.activeRoute
+    mapHolder.overlays.emergency.places = emergencyOverlay.places
+    mapHolder.overlays.emergency.onPlaceTapped = emergencyOverlay.onPlaceTapped
 
-    val fittedEmergency = fitEmergencyPinsIfTriggered(mapHolder, targetPoint, emergencyOverlay)
-    if (!fittedEmergency && targetPoint != null) {
+    val fittedRoute = fitEmergencyRouteIfTriggered(mapHolder, emergencyOverlay)
+    val fittedPins = if (!fittedRoute) {
+        fitEmergencyPinsIfTriggered(mapHolder, targetPoint, emergencyOverlay)
+    } else {
+        false
+    }
+    if (!fittedRoute && !fittedPins && targetPoint != null) {
         applyFollowCameraAction(mapHolder, targetPoint, previousPoint, uiState, safeArea)
     }
     mapView.invalidate()
+}
+
+private fun fitEmergencyRouteIfTriggered(
+    mapHolder: OsmMapHolder,
+    emergencyOverlay: EmergencyMapOverlayState
+): Boolean {
+    val route = emergencyOverlay.activeRoute
+    val hasNewTrigger = emergencyOverlay.routeFitTrigger != mapHolder.lastRouteFitTrigger &&
+        route != null &&
+        route.waypoints.size >= 2
+    if (!hasNewTrigger) return false
+
+    mapHolder.lastRouteFitTrigger = emergencyOverlay.routeFitTrigger
+    mapHolder.followController.onUserManuallyPanned()
+
+    val points = requireNotNull(route).waypoints.map { GeoPoint(it.latitude, it.longitude) }
+    fitMapToPoints(mapHolder.mapView, points)
+    return true
 }
 
 private fun fitEmergencyPinsIfTriggered(
@@ -214,12 +248,16 @@ private fun fitEmergencyPinsIfTriggered(
     mapHolder.lastEmergencyFitTrigger = emergencyOverlay.mapFitTrigger
     mapHolder.followController.onUserManuallyPanned()
 
-    val mapView = mapHolder.mapView
-    val density = mapView.resources.displayMetrics.density
     val points = buildList {
         targetPoint?.let(::add)
         emergencyOverlay.places.forEach { add(GeoPoint(it.latitude, it.longitude)) }
     }
+    fitMapToPoints(mapHolder.mapView, points)
+    return true
+}
+
+private fun fitMapToPoints(mapView: MapView, points: List<GeoPoint>) {
+    val density = mapView.resources.displayMetrics.density
     val paddingPx = (EMERGENCY_FIT_PADDING_DP * density).toInt()
     mapView.post {
         mapView.setMapCenterOffset(0, 0)
@@ -231,7 +269,6 @@ private fun fitEmergencyPinsIfTriggered(
             mapView.zoomToBoundingBox(bbox, true, paddingPx, STREET_LEVEL_ZOOM, EMERGENCY_FIT_ANIMATION_MS)
         }
     }
-    return true
 }
 
 private fun applyFollowCameraAction(
@@ -266,13 +303,19 @@ private fun applyFollowCameraAction(
     }
 }
 
+private data class OsmMapOverlays(
+    val boundingBox: MayaAccuracyBoundingBoxOverlay,
+    val waypoints: MayaWaypointsOverlay,
+    val route: MayaEmergencyRouteOverlay,
+    val marker: MayaCrossMarkerOverlay,
+    val emergency: MayaEmergencyServicesOverlay
+)
+
 private class OsmMapHolder(
     val mapView: MapView,
-    val boundingBoxOverlay: MayaAccuracyBoundingBoxOverlay,
-    val waypointsOverlay: MayaWaypointsOverlay,
-    val markerOverlay: MayaCrossMarkerOverlay,
-    val emergencyOverlay: MayaEmergencyServicesOverlay,
+    val overlays: OsmMapOverlays,
     val followController: MapCameraFollowController
 ) {
     var lastEmergencyFitTrigger: Long = 0L
+    var lastRouteFitTrigger: Long = 0L
 }

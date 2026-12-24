@@ -48,10 +48,15 @@ import kotlinx.coroutines.flow.first
 import maya.BuildConfig
 import maya.core.storage.TinkDataStorePreferencesStore
 import maya.data.camera.CameraXSpatialCaptureGateway
-import maya.data.emergency.OverpassEmergencyServicesRepository
+import maya.data.emergency.EmergencyServicesRepositoryImpl
+import maya.data.emergency.EncryptedEmergencyPoiCacheStore
+import maya.data.emergency.OsrmEmergencyRouteRepository
+import maya.data.emergency.OverpassEmergencyServicesDataSource
+import maya.data.emergency.WebEmergencyPlaceDetailsEnricher
 import maya.data.location.AndroidCellularTelemetryProvider
 import maya.data.location.AndroidCompassSensorProvider
 import maya.data.location.AndroidNetworkConnectivityProvider
+import maya.data.location.AndroidNetworkTransitionObserver
 import maya.data.location.FusedLocationProvider
 import maya.data.location.HttpWhat3WordsResolver
 import maya.data.logging.LogcatGuidanceDiagnosticsLogger
@@ -73,12 +78,13 @@ import maya.domain.share.BuildLocationSharePayloadUseCase
 import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.ShareChannel
 import maya.domain.usecase.DeleteNoteUseCase
-import maya.domain.usecase.FindNearestEmergencyServicesUseCase
 import maya.domain.usecase.GetNotesUseCase
+import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
 import maya.domain.usecase.SaveNoteUseCase
+import maya.ui.emergency.EmergencyServicesAssistDeps
 import maya.ui.emergency.EmergencyServicesDialog
 import maya.ui.emergency.EmergencyServicesViewModel
 import maya.ui.guidance.GuidanceInteractors
@@ -196,17 +202,7 @@ class MainActivity : ComponentActivity() {
             object : ViewModelProvider.Factory {
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     if (modelClass.isAssignableFrom(EmergencyServicesViewModel::class.java)) {
-                        val vm = EmergencyServicesViewModel(
-                            findNearestUseCase = FindNearestEmergencyServicesUseCase(
-                                repository = OverpassEmergencyServicesRepository(
-                                    diagnosticsLogger = diagnosticsLogger
-                                )
-                            ),
-                            locationProvider = FusedLocationProvider(
-                                context = applicationContext,
-                                diagnosticsLogger = diagnosticsLogger
-                            )
-                        )
+                        val vm = buildEmergencyServicesViewModel()
                         return modelClass.cast(vm)
                             ?: error("Failed to cast EmergencyServicesViewModel")
                     }
@@ -214,6 +210,37 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )[EmergencyServicesViewModel::class.java]
+    }
+
+    private fun buildEmergencyServicesViewModel(): EmergencyServicesViewModel {
+        val networkProvider = AndroidNetworkConnectivityProvider(applicationContext)
+        return EmergencyServicesViewModel(
+            loadNearbyUseCase = LoadNearbyEmergencyServicesUseCase(
+                repository = EmergencyServicesRepositoryImpl(
+                    remoteDataSource = OverpassEmergencyServicesDataSource(
+                        diagnosticsLogger = diagnosticsLogger
+                    ),
+                    cacheStore = EncryptedEmergencyPoiCacheStore(applicationContext)
+                )
+            ),
+            deps = EmergencyServicesAssistDeps(
+                locationProvider = FusedLocationProvider(
+                    context = applicationContext,
+                    diagnosticsLogger = diagnosticsLogger
+                ),
+                networkTransitionObserver = AndroidNetworkTransitionObserver(
+                    context = applicationContext
+                ),
+                placeDetailsEnricher = WebEmergencyPlaceDetailsEnricher(
+                    networkConnectivityProvider = networkProvider,
+                    diagnosticsLogger = diagnosticsLogger
+                ),
+                routeRepository = OsrmEmergencyRouteRepository(
+                    networkConnectivityProvider = networkProvider,
+                    diagnosticsLogger = diagnosticsLogger
+                )
+            )
+        )
     }
 
     private fun buildNotesViewModel(): NotesViewModel {
@@ -517,13 +544,11 @@ private fun ConsentedGuidanceHost(
     )
     LocalNotesModalHost.SyncSpatialContext(guidanceState = guidanceState, notesViewModel = viewModels.notes)
 
-    val loc = guidanceState.resolvedLocation
-    val openers = GuidanceOverlayOpeners(
-        onOpenNotes = { if (guidanceState.consentGranted) isNotesModalVisible = true },
-        onOpenEmergency = {
-            if (guidanceState.consentGranted) viewModels.emergency.onToggleOverlay(loc?.latitude, loc?.longitude)
-        },
-        onEmergencyPlaceTapped = viewModels.emergency::onSelectPlace
+    val openers = GuidanceOverlayOpeners.create(
+        consentGranted = guidanceState.consentGranted,
+        resolvedLocation = guidanceState.resolvedLocation,
+        emergencyViewModel = viewModels.emergency,
+        onOpenNotes = { isNotesModalVisible = true }
     )
     val callbacks = buildGuidanceCallbacks(
         guidanceState,
@@ -533,8 +558,9 @@ private fun ConsentedGuidanceHost(
         openers
     )
     GuidanceScreen(guidanceState, cameraCaptureService, callbacks, emergencyState = emergencyState)
-    val showNotes = isNotesModalVisible && guidanceState.consentGranted
-    LocalNotesModalHost.RenderAuxiliaryModals(showNotes, viewModels) { isNotesModalVisible = false }
+    LocalNotesModalHost.RenderAuxiliaryModals(isNotesModalVisible && guidanceState.consentGranted, viewModels) {
+        isNotesModalVisible = false
+    }
 }
 
 private object LocalNotesModalHost {
@@ -573,9 +599,15 @@ private object LocalNotesModalHost {
         onDismissNotes: () -> Unit
     ) {
         val emergencyState by viewModels.emergency.uiState.collectAsState()
+        val guidanceState by viewModels.guidance.uiState.collectAsState()
         EmergencyServicesDialog(
             selectedPlace = emergencyState.selectedPlace,
-            onDismiss = viewModels.emergency::onClearSelectedPlace
+            onDismiss = viewModels.emergency::onClearSelectedPlace,
+            isEnrichingDetails = emergencyState.isEnrichingSelectedPlace,
+            onShowRoute = { place ->
+                val loc = guidanceState.resolvedLocation
+                viewModels.emergency.onShowRouteToPlace(place, loc?.latitude, loc?.longitude)
+            }
         )
         if (!isNotesVisible) return
         val notesState by viewModels.notes.uiState.collectAsState()
@@ -639,8 +671,33 @@ private object HudContactPickerHost {
 private data class GuidanceOverlayOpeners(
     val onOpenNotes: () -> Unit,
     val onOpenEmergency: () -> Unit,
-    val onEmergencyPlaceTapped: (EmergencyServicePlace) -> Unit
-)
+    val onRetryEmergency: () -> Unit,
+    val onEmergencyPlaceTapped: (EmergencyServicePlace) -> Unit,
+    val onClearEmergencyRoute: () -> Unit
+) {
+    companion object {
+        fun create(
+            consentGranted: Boolean,
+            resolvedLocation: maya.domain.model.ResolvedLocation?,
+            emergencyViewModel: EmergencyServicesViewModel,
+            onOpenNotes: () -> Unit
+        ): GuidanceOverlayOpeners = GuidanceOverlayOpeners(
+            onOpenNotes = { if (consentGranted) onOpenNotes() },
+            onOpenEmergency = {
+                if (consentGranted) {
+                    emergencyViewModel.onToggleOverlay(resolvedLocation?.latitude, resolvedLocation?.longitude)
+                }
+            },
+            onRetryEmergency = {
+                if (consentGranted) {
+                    emergencyViewModel.onRetry(resolvedLocation?.latitude, resolvedLocation?.longitude)
+                }
+            },
+            onEmergencyPlaceTapped = emergencyViewModel::onSelectPlace,
+            onClearEmergencyRoute = emergencyViewModel::onClearRoute
+        )
+    }
+}
 
 @Composable
 private fun buildGuidanceCallbacks(
@@ -658,6 +715,7 @@ private fun buildGuidanceCallbacks(
 ) {
     GuidanceScreenCallbacks(
         onFindMeClick = {
+            openers.onClearEmergencyRoute()
             if (!guidanceState.hasLocationPermission) {
                 guidanceViewModel.onPermissionPromptStarted(guidanceState.hasCameraPermission, false)
                 onRequestPermissions()
@@ -666,6 +724,7 @@ private fun buildGuidanceCallbacks(
             }
         },
         onOpenCameraClick = {
+            openers.onClearEmergencyRoute()
             if (!guidanceState.hasRequiredPermissions) {
                 guidanceViewModel.onPermissionPromptStarted(
                     hasCameraPermission = guidanceState.hasCameraPermission,
@@ -697,6 +756,7 @@ private fun buildGuidanceCallbacks(
         onHudShareDismiss = guidanceViewModel::onHudShareDismiss,
         onOpenNotesClick = openers.onOpenNotes,
         onOpenEmergencyClick = openers.onOpenEmergency,
+        onRetryEmergencyClick = openers.onRetryEmergency,
         onEmergencyPlaceTapped = openers.onEmergencyPlaceTapped
     )
 }

@@ -6,6 +6,9 @@ import maya.data.json.asArr
 import maya.data.json.asDouble
 import maya.data.json.asString
 import maya.data.json.get
+import maya.domain.emergency.EmergencyFetchOutcome
+import maya.domain.emergency.EmergencyLookupFailure
+import maya.domain.emergency.EmergencyPoiDataSourceType
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServiceType
 import maya.domain.emergency.NearbyEmergencyServices
@@ -14,13 +17,41 @@ import maya.domain.spatial.GeodesicBoundingBoxCalculator
 
 /**
  * Pure-Kotlin parser turning OpenStreetMap Overpass JSON (`out center tags;`) into the single
- * nearest Police Station and nearest A&E (prioritising `emergency=yes` hospitals with a nearest
- * general hospital fallback).
+ * nearest Police Station and nearest A&E (prioritising `emergency=yes` / emergency speciality
+ * hospitals with a nearest general hospital fallback).
+ *
+ * Individual malformed elements missing coordinates or tags are skipped without failing the batch,
+ * while root-level JSON syntax/schema errors map to [EmergencyLookupFailure.ParseFailure].
  */
 internal object OverpassEmergencyServicesParser {
 
     private const val DEFAULT_POLICE_NAME = "Police Station"
     private const val DEFAULT_AE_NAME = "Hospital / A&E"
+
+    fun parseStrict(
+        rawJson: String,
+        originLat: Double,
+        originLon: Double,
+        searchRadiusMeters: Int
+    ): EmergencyFetchOutcome {
+        val root = try {
+            MinimalJson.parse(rawJson) as? JsonVal.Obj
+        } catch (parseError: IllegalArgumentException) {
+            return EmergencyFetchOutcome.Failure(
+                EmergencyLookupFailure.ParseFailure(parseError.message ?: "Invalid Overpass JSON")
+            )
+        }
+        val elements = root?.get("elements").asArr()
+        return if (elements == null) {
+            EmergencyFetchOutcome.Failure(
+                EmergencyLookupFailure.ParseFailure("Missing Overpass 'elements' array")
+            )
+        } else {
+            EmergencyFetchOutcome.Success(
+                parseElements(elements, originLat, originLon, searchRadiusMeters)
+            )
+        }
+    }
 
     fun parse(
         rawJson: String,
@@ -29,6 +60,15 @@ internal object OverpassEmergencyServicesParser {
         searchRadiusMeters: Int
     ): NearbyEmergencyServices {
         val elements = MinimalJson.parse(rawJson)["elements"].asArr().orEmpty()
+        return parseElements(elements, originLat, originLon, searchRadiusMeters)
+    }
+
+    private fun parseElements(
+        elements: List<JsonVal>,
+        originLat: Double,
+        originLon: Double,
+        searchRadiusMeters: Int
+    ): NearbyEmergencyServices {
         val policeCandidates = mutableListOf<EmergencyServicePlace>()
         val confirmedAeCandidates = mutableListOf<EmergencyServicePlace>()
         val hospitalFallbacks = mutableListOf<EmergencyServicePlace>()
@@ -53,7 +93,8 @@ internal object OverpassEmergencyServicesParser {
         return NearbyEmergencyServices(
             policeStation = nearestPolice,
             accidentAndEmergency = nearestAe,
-            searchRadiusMeters = searchRadiusMeters
+            searchRadiusMeters = searchRadiusMeters,
+            source = EmergencyPoiDataSourceType.LIVE
         )
     }
 
@@ -149,13 +190,20 @@ internal object OverpassEmergencyServicesParser {
         return explicitFull ?: assembled
     }
 
-    private fun extractPhone(tags: JsonVal.Obj): String? = firstNonBlank(
-        tags["emergency:phone"].asString(),
+    private fun extractPhone(tags: JsonVal.Obj): String? = listOf(
         tags["phone"].asString(),
         tags["contact:phone"].asString(),
+        tags["operator:phone"].asString(),
+        tags["emergency:phone"].asString(),
         tags["phone:emergency"].asString()
-    )
+    ).firstNotNullOfOrNull { raw ->
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() }
+        val digitsOnly = trimmed?.filter { it.isDigit() }
+        if (trimmed != null && digitsOnly !in EMERGENCY_SHORTCODES) trimmed else null
+    }
 
     private fun firstNonBlank(vararg values: String?): String? =
         values.firstNotNullOfOrNull { it?.trim()?.takeIf(String::isNotEmpty) }
+
+    private val EMERGENCY_SHORTCODES = setOf("999", "112", "911")
 }

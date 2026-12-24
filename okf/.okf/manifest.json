@@ -13,7 +13,7 @@
     "drive_src_remote": "gdrive:thinkpad-dev/mayaGuideme/src",
     "drive_okf_remote": "gdrive:thinkpad-dev/mayaGuideme/okf"
   },
-  "generated_at": "2026-12-22T01:35:00Z",
+  "generated_at": "2026-12-24T19:41:00Z",
   "entry_point": "index.md",
   "concepts": [
     {
@@ -222,6 +222,15 @@
       "priority": "high",
       "updated_at": "2026-12-22T01:35:00Z",
       "summary": "100% on-device encrypted note-taking (filesDir/encrypted_notes/, Tink AEAD) and encrypted local image attachments (filesDir/encrypted_media/<mediaId>.enc, Tink StreamingAead AES256_GCM_HKDF_4KB) with backup exclusions and surgical corruption isolation."
+    },
+    {
+      "id": "emergency-services-overlay-resilience-and-caching",
+      "path": ".okf/requirements/emergency-services-overlay-resilience-and-caching.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "high",
+      "updated_at": "2026-12-24T19:41:00Z",
+      "summary": "Police & A&E map overlay resilience (DEC-013 / Spec DEC-007): ordered Overpass mirror failover with bounded backoff, explicit MayaGuideMe User-Agent, nwr + out center tags (10 km -> 20 km fallback), Tink AES-256 encrypted local spatial cache (24h fresh / 7d stale), and debounced ConnectivityManager Wi-Fi -> 5G auto-refresh."
     }
   ],
   "notes": [
