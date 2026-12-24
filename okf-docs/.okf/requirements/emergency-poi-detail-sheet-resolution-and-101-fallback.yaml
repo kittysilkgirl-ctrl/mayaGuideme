@@ -1,0 +1,206 @@
+okf_version: "0.1"
+type: "requirement"
+id: "emergency-poi-detail-sheet-resolution-and-101-fallback"
+project: "mayaGuideme"
+status: "draft_pending_review"
+priority: "high"
+updated_at: "2026-12-24T20:26:00Z"
+decision_ref: "DEC-008"
+companion_specs:
+  - "emergency-services-overlay-resilience-and-caching (DEC-007)"
+  - "rc2-gold-review-hardening (DEC-004)"
+  - "project-non-functional-and-architecture"
+map_sdk: "org.osmdroid:osmdroid-android:6.1.20"
+
+feature:
+  name: "Emergency POI Detail Sheet — Field-Accurate Loading Header & Bounded UK 101 Police Non-Emergency Fallback"
+  description: >
+    Fix two live-tested UX and state-machine defects caught during the 24 December
+    2026 Pixel field walkthrough of the Maya guide me Police & A&E overlay detail
+    dialog:
+    (1) Replace the monolithic top loading subtitle ('Looking up address &
+    non-emergency phone...') with a deterministic per-field progress derivation
+    so once either address or phone resolves, the subtitle never falsely claims
+    that an already-rendered field is still loading, and disappears immediately
+    when both fields reach a terminal state;
+    (2) Enforce a strict 2,500 ms timeout on secondary POI contact/address
+    enrichment and settle UK Police stations lacking a direct OSM switchboard
+    tag cleanly to 'Police non-emergency (station number not listed)' -> '101'
+    with a zero-permission 'Dial 101' ACTION_DIAL call to action (matching the
+    existing NHS '111' fallback on A&E pins).
+
+context:
+  application_state: "running"
+  role: "application user"
+  observed_defect_evidence: >
+    Pixel field recording (24 Dec 2026, 03:02): tapping 'Police · 2.1 km'
+    (Thames Valley Police Headquarters South) resolved 'Oxford Road, OX5 2NX'
+    immediately, while the top spinner subtitle remained stuck on 'Looking up
+    address & non-emergency phone...' and the phone row remained stuck on
+    'Looking up non-emergency number...' with no 'Dial 101' action—unlike
+    'A&E · 5.5 km' (02:54), which cleared the spinner and settled cleanly to
+    'NHS non-emergency (switchboard not listed)' / '111' / 'Dial 111'.
+
+architecture_constraints:
+  pattern: "Clean Architecture + MVVM + Unidirectional Data Flow (UDF)"
+  domain_models: "app/src/main/java/maya/domain/emergency/EmergencyPoiContactDetails.kt"
+  domain_use_case: "app/src/main/java/maya/domain/usecase/ResolveEmergencyPoiDetailsUseCase.kt"
+  data_repository: "app/src/main/java/maya/data/emergency/EmergencyServicesRepositoryImpl.kt"
+  ui_state: "app/src/main/java/maya/ui/guidance/GuidanceUiState.kt"
+  view_model: "app/src/main/java/maya/ui/guidance/GuidanceViewModel.kt"
+  detail_dialog: "app/src/main/java/maya/ui/guidance/GuidanceDialogs.kt"
+  rules:
+    - "No Android framework, Intent, Uri, OkHttp, or OSMDroid imports inside maya.domain.emergency.* or ResolveEmergencyPoiDetailsUseCase."
+    - "Model addressState and phoneState as independent immutable sealed states (Loading, Resolved, Unavailable) inside EmergencyPoiDetailUiState; derive top loading banner copy purely from those two states."
+    - "Never use tables or grids in Compose UI layouts, logs, or documentation."
+    - "Never request or declare android.permission.CALL_PHONE; all phone CTAs must use Intent.ACTION_DIAL (tel:<digits>) wrapped against ActivityNotFoundException so the user confirms any call in the OS dialer."
+    - "Key in-flight POI enrichment jobs by poiId, cancelling any prior job on pin switch or sheet dismissal, and always rethrow Kotlin CancellationException."
+    - "Never display 999 or 112 under the 'Non-emergency phone' field even if mis-tagged in raw OSM data; preserve 999 / 112 strictly in the bottom life-threatening emergency notice."
+
+scenarios:
+  - number: 1
+    id: "top-loading-subtitle-tracks-only-unresolved-fields-and-clears-on-completion"
+    name: "Top loading spinner subtitle updates immediately on partial resolution and hides once both fields finish"
+    status: "pending"
+    given:
+      - "The Police & A&E map overlay is active on GuidanceScreen"
+      - "The user taps a Police or A&E pin whose street address resolves before non-emergency phone enrichment completes"
+    when:
+      - "EmergencyPoiDetailUiState transitions addressState to Resolved('Oxford Road, OX5 2NX') while phoneState is still Loading"
+      - "phoneState subsequently transitions to a terminal state (Resolved or Unavailable)"
+    then:
+      - "While both addressState and phoneState are Loading, the top progress row shows 'Looking up address & non-emergency phone...'"
+      - "As soon as addressState resolves while phoneState remains Loading, the top progress row updates immediately to 'Looking up non-emergency phone...' (and never mentions address)"
+      - "Conversely, if phoneState resolves first while addressState remains Loading, the top progress row reads 'Looking up street address...'"
+      - "The instant both addressState and phoneState are non-Loading, the top spinner and progress row disappear completely"
+
+  - number: 2
+    id: "uk-police-poi-without-listed-phone-falls-back-to-101-with-dial-cta"
+    name: "UK Police station with no direct OSM phone tag settles cleanly to 101 and shows Dial 101"
+    status: "pending"
+    given:
+      - "The user taps a Police station pin located within the United Kingdom (e.g. Thames Valley Police Headquarters South, 51.81346, -1.27819)"
+      - "The OSM element has no valid non-emergency phone / contact:phone tag and secondary lookup returns no direct station number"
+    when:
+      - "ResolveEmergencyPoiDetailsUseCase completes contact resolution"
+    then:
+      - "phoneState transitions to Resolved with label 'Police non-emergency (station number not listed)' and value '101'"
+      - "The 'Looking up non-emergency number...' placeholder is replaced by '101' and the top loading spinner clears"
+      - "A secondary pill button labelled 'Dial 101' renders below 'Show Route on Map'"
+      - "Tapping 'Dial 101' launches Intent.ACTION_DIAL with URI 'tel:101' without requiring CALL_PHONE permission"
+
+  - number: 3
+    id: "police-poi-with-valid-direct-osm-switchboard-displays-station-number"
+    name: "Police station with a valid OSM non-emergency phone tag displays its direct switchboard number"
+    status: "pending"
+    given:
+      - "The user taps a Police station pin whose OSM tags include contact:phone = '+44 1865 841148'"
+    when:
+      - "ResolveEmergencyPoiDetailsUseCase evaluates the POI tags"
+    then:
+      - "phoneState resolves immediately with label 'Non-emergency phone' and display value '+44 1865 841148' without waiting on secondary phone lookup"
+      - "The dial CTA button renders 'Dial +44 1865 841148' and hands off 'tel:+441865841148' via Intent.ACTION_DIAL when tapped"
+
+  - number: 4
+    id: "secondary-enrichment-timeout-settles-within-2500ms-without-hanging-spinner"
+    name: "Slow or unresponsive secondary lookup times out cleanly within 2.5 seconds to deterministic fallbacks"
+    type: "negative"
+    status: "pending"
+    given:
+      - "The user taps a UK Police station pin missing both pre-cached street address and direct OSM phone tag"
+      - "The network enrichment endpoint hangs beyond 2,500 ms on shared hotel Wi-Fi or weak mobile signal"
+    when:
+      - "2,500 ms of virtual/monotonic time elapses in ResolveEmergencyPoiDetailsUseCase"
+    then:
+      - "Both lookups cancel cleanly at the 2,500 ms ceiling"
+      - "addressState settles to Unavailable('Street address unavailable') while preserving 'Show Route on Map'"
+      - "phoneState settles to Resolved(label = 'Police non-emergency (station number not listed)', value = '101') with 'Dial 101' enabled"
+      - "The top loading spinner row disappears completely with zero infinite loading state"
+
+  - number: 5
+    id: "emergency-999-or-112-in-osm-phone-tag-is-never-shown-as-non-emergency"
+    name: "Raw OSM phone tag containing 999 or 112 is rejected from the non-emergency slot"
+    type: "negative"
+    status: "pending"
+    given:
+      - "A UK Police POI has a misconfigured OSM tag phone = '999' or '112'"
+    when:
+      - "ResolveEmergencyPoiDetailsUseCase sanitizes the candidate phone tag"
+    then:
+      - "999 / 112 is rejected as a non-emergency switchboard number"
+      - "phoneState falls back to 'Police non-emergency (station number not listed)' -> '101' (or '111' for UK A&E)"
+      - "999 / 112 appears solely in the red footer notice 'For life-threatening emergencies, call 999 / 112 immediately.'"
+
+  - number: 6
+    id: "non-uk-poi-without-direct-phone-omits-uk-101-and-111-fallbacks"
+    name: "POI outside the United Kingdom without a direct phone tag shows honest unavailable text instead of UK 101/111"
+    type: "negative"
+    status: "pending"
+    given:
+      - "The user taps a Police or Hospital pin located outside UK jurisdiction (countryCode != 'GB' and outside UK bounding region) that has no direct OSM phone tag"
+    when:
+      - "ResolveEmergencyPoiDetailsUseCase completes or times out"
+    then:
+      - "phoneState settles to Unavailable('Direct non-emergency number not listed')"
+      - "Neither '101' nor '111' is fabricated and no Dial button is rendered"
+      - "The top loading spinner clears cleanly"
+
+  - number: 7
+    id: "rapid-pin-switch-or-sheet-dismiss-cancels-stale-enrichment-and-handles-missing-dialer"
+    name: "Switching pins cancels stale lookups and devices without a telephony dialer do not crash"
+    type: "negative"
+    status: "pending"
+    given:
+      - "Enrichment is in flight for Police Pin A, OR the user taps 'Dial 101' on a Wi-Fi-only tablet with no dialer activity"
+    when:
+      - "The user closes the dialog or taps A&E Pin B before Pin A finishes, OR Android throws ActivityNotFoundException on ACTION_DIAL"
+    then:
+      - "Pin A's coroutine Job is cancelled immediately and late results from Pin A never overwrite Pin B's UI state"
+      - "On ActivityNotFoundException, the app catches the error cleanly without crashing and surfaces a calm non-blocking notice ('No phone dialer app available on this device — number: 101')"
+
+implementation_expectations:
+  state_derivation_contract:
+    helper_signature: "fun deriveLookupProgressText(addressState: PoiFieldState, phoneState: PoiFieldState): String?"
+    mapping:
+      both_loading: "Looking up address & non-emergency phone..."
+      address_only_loading: "Looking up street address..."
+      phone_only_loading: "Looking up non-emergency phone..."
+      neither_loading: null
+  phone_sanitization_and_fallback_contract:
+    osm_tag_precedence:
+      - "contact:phone"
+      - "phone"
+      - "phone:GB"
+      - "telephone"
+    blocked_emergency_shortcodes:
+      - "999"
+      - "112"
+      - "911"
+    enrichment_timeout_ms: 2500
+    uk_fallbacks:
+      police:
+        label: "Police non-emergency (station number not listed)"
+        display_number: "101"
+        dial_uri: "tel:101"
+        cta_label: "Dial 101"
+      ae_hospital:
+        label: "NHS non-emergency (switchboard not listed)"
+        display_number: "111"
+        dial_uri: "tel:111"
+        cta_label: "Dial 111"
+    uk_jurisdiction_determination: >
+      Prefer resolved ISO country_code == 'GB' when reverse-geocode metadata is
+      available; when offline or timed out, evaluate a deterministic UK geographic
+      bounding check (Great Britain & Northern Ireland coordinates, excluding the
+      Republic of Ireland bounding sub-box) so offline or timed-out UK hotel Wi-Fi
+      still resolves 101 and 111 deterministically.
+  permissions_and_intents:
+    dial_intent: "Intent(Intent.ACTION_DIAL, Uri.parse(dialUri)) — strictly zero CALL_PHONE permission."
+  failure_and_fallback_rules:
+    cancellation_hygiene: "Always rethrow kotlinx.coroutines.CancellationException before any generic Throwable catch."
+    zero_silent_failure: "Never leave PoiFieldState.Loading active after coroutine completion, timeout, or error."
+  test_traceability:
+    unit_tests:
+      - "EmergencyPoiDetailUiStateTest.kt -> Scenario 1 (all 4 progress banner combinations)"
+      - "ResolveEmergencyPoiDetailsUseCaseTest.kt -> Scenarios 2, 3, 4, 5, 6 (virtual-time 2500ms timeout, OSM tag sanitization, 999 rejection, UK 101 fallback, non-UK guard)"
+      - "GuidanceViewModelEmergencyPoiDetailTest.kt -> Scenarios 1, 4, 7 (pin-switch Job cancellation & missing-dialer fallback)"

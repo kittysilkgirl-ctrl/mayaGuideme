@@ -13,7 +13,7 @@
     "drive_src_remote": "gdrive:thinkpad-dev/mayaGuideme/src",
     "drive_okf_remote": "gdrive:thinkpad-dev/mayaGuideme/okf"
   },
-  "generated_at": "2026-12-24T19:41:00Z",
+  "generated_at": "2026-12-24T20:46:00Z",
   "entry_point": "index.md",
   "concepts": [
     {
@@ -231,6 +231,15 @@
       "priority": "high",
       "updated_at": "2026-12-24T19:41:00Z",
       "summary": "Police & A&E map overlay resilience (DEC-013 / Spec DEC-007): ordered Overpass mirror failover with bounded backoff, explicit MayaGuideMe User-Agent, nwr + out center tags (10 km -> 20 km fallback), Tink AES-256 encrypted local spatial cache (24h fresh / 7d stale), and debounced ConnectivityManager Wi-Fi -> 5G auto-refresh."
+    },
+    {
+      "id": "emergency-poi-detail-sheet-resolution-and-101-fallback",
+      "path": ".okf/requirements/emergency-poi-detail-sheet-resolution-and-101-fallback.yaml",
+      "type": "requirement",
+      "status": "approved",
+      "priority": "high",
+      "updated_at": "2026-12-24T20:46:00Z",
+      "summary": "Emergency POI detail sheet per-field resolution & UK 101/111 fallback (DEC-014 / Spec DEC-008): independent addressState and phoneState sealed models, pure deriveLookupProgressText header copy, strict 2500ms enrichment ceiling, 999/112/911 non-emergency rejection, UK Police 101 & NHS 111 jurisdiction-guarded fallbacks, poiId Job cancellation, and zero-CALL_PHONE ACTION_DIAL handoff."
     }
   ],
   "notes": [
