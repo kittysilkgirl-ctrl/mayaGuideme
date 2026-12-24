@@ -1,8 +1,5 @@
 package maya.ui.emergency
 
-import android.content.ActivityNotFoundException
-import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,11 +30,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.core.net.toUri
 import maya.domain.emergency.EmergencyDistanceFormatter
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServiceType
+import maya.domain.emergency.PoiFieldState
 import maya.domain.model.TelemetryValidators
+import maya.domain.usecase.ResolveEmergencyPoiDetailsUseCase
+import maya.ui.guidance.launchEmergencyDialer
 
 private val HEADER_ICON_SIZE = 24.dp
 private val SMALL_ICON_SIZE = 18.dp
@@ -49,30 +48,36 @@ private val ENRICH_SPINNER_STROKE = 2.dp
  */
 object EmergencyServicesDialogTags {
     const val DETAIL_VIEW = "emergency_detail_view"
+    const val LOOKUP_PROGRESS = "emergency_lookup_progress"
     const val CALL_BUTTON = "emergency_call_button"
     const val ROUTE_BUTTON = "emergency_route_button"
+    const val DIALER_NOTICE = "emergency_dialer_notice"
 }
 
 /**
- * Focused detail popup shown when the user taps a Police Station or A&E pin on the map,
- * displaying its address/location (enriched online when available), geodesic distance,
- * non-emergency phone number with one-tap dialer launch, and one-tap map routing (clicking
- * anywhere on the dialog card or the primary route button plots the route on the map until
- * `Find Me` or `Camera` is pressed again).
+ * Focused detail popup shown when the user taps a Police Station or A&E pin on the map
+ * (`DEC-014` / Spec `DEC-008`):
+ * - Derives top loading progress strictly from unresolved [EmergencyPoiDetailUiState] fields and
+ *   hides the spinner the instant both address and phone reach a terminal state.
+ * - Renders `Show Route on Map` (always preserved) and a zero-`CALL_PHONE` `ACTION_DIAL` pill CTA
+ *   when a valid non-emergency or UK `101`/`111` fallback number is resolved.
+ * - Uses strictly vertical `Column`/`Row` layout (zero tables or grids).
  */
 @Composable
 fun EmergencyServicesDialog(
     selectedPlace: EmergencyServicePlace?,
     onDismiss: () -> Unit,
-    isEnrichingDetails: Boolean = false,
-    onShowRoute: (EmergencyServicePlace) -> Unit = {}
+    detailState: EmergencyPoiDetailUiState? = selectedPlace?.let(EmergencyPoiDetailUiState::initialFor),
+    onShowRoute: (EmergencyServicePlace) -> Unit = {},
+    onDialerUnavailable: (String) -> Unit = {}
 ) {
-    if (selectedPlace == null) return
+    val activeDetail = detailState ?: selectedPlace?.let(EmergencyPoiDetailUiState::initialFor) ?: return
+    val place = activeDetail.poi
     val context = LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            onClick = { onShowRoute(selectedPlace) },
+            onClick = { onShowRoute(place) },
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(EmergencyServicesDialogTags.DETAIL_VIEW),
@@ -84,15 +89,21 @@ fun EmergencyServicesDialog(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                PlaceDetailHeader(place = selectedPlace, onDismiss = onDismiss)
-                if (isEnrichingDetails) {
-                    EnrichmentStatusRow()
+                PlaceDetailHeader(place = place, onDismiss = onDismiss)
+                activeDetail.lookupProgressText?.let { progressText ->
+                    EnrichmentStatusRow(progressText = progressText)
                 }
                 PlaceDetailBody(
-                    place = selectedPlace,
-                    isEnrichingDetails = isEnrichingDetails,
-                    onShowRoute = { onShowRoute(selectedPlace) },
-                    onDialNumber = { phone -> launchDialer(context, phone) }
+                    detail = activeDetail,
+                    onShowRoute = { onShowRoute(place) },
+                    onDialUri = { dialUri, displayNumber ->
+                        launchEmergencyDialer(
+                            context = context,
+                            dialUri = dialUri,
+                            displayNumber = displayNumber,
+                            onDialerUnavailable = onDialerUnavailable
+                        )
+                    }
                 )
                 Text(
                     text = "For life-threatening emergencies, call 999 / 112 immediately.",
@@ -105,8 +116,9 @@ fun EmergencyServicesDialog(
 }
 
 @Composable
-private fun EnrichmentStatusRow() {
+private fun EnrichmentStatusRow(progressText: String) {
     Row(
+        modifier = Modifier.testTag(EmergencyServicesDialogTags.LOOKUP_PROGRESS),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -116,7 +128,7 @@ private fun EnrichmentStatusRow() {
             color = MaterialTheme.colorScheme.primary
         )
         Text(
-            text = "Looking up address & non-emergency phone…",
+            text = progressText,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.secondary
         )
@@ -175,17 +187,26 @@ private fun PlaceDetailHeader(
 
 @Composable
 private fun PlaceDetailBody(
-    place: EmergencyServicePlace,
-    isEnrichingDetails: Boolean,
+    detail: EmergencyPoiDetailUiState,
     onShowRoute: () -> Unit,
-    onDialNumber: (String) -> Unit
+    onDialUri: (String, String) -> Unit
 ) {
+    val place = detail.poi
     val coordsText = TelemetryValidators.formatLatLon(place.latitude, place.longitude)
-    val addressText = place.address
-        ?: if (isEnrichingDetails) "Looking up street address…" else "Address not listed"
-    val phoneLabel = place.phoneLabel ?: "Non-emergency phone"
-    val phoneText = place.phoneNumber
-        ?: if (isEnrichingDetails) "Looking up non-emergency number…" else "Phone number not listed"
+    val addressText = when (val state = detail.addressState) {
+        PoiFieldState.Loading -> "Looking up street address..."
+        is PoiFieldState.Resolved -> state.value
+        is PoiFieldState.Unavailable -> state.reason
+    }
+    val phoneLabel = when (val state = detail.phoneState) {
+        is PoiFieldState.Resolved -> state.label ?: ResolveEmergencyPoiDetailsUseCase.DIRECT_PHONE_LABEL
+        else -> ResolveEmergencyPoiDetailsUseCase.DIRECT_PHONE_LABEL
+    }
+    val phoneText = when (val state = detail.phoneState) {
+        PoiFieldState.Loading -> "Looking up non-emergency number..."
+        is PoiFieldState.Resolved -> state.value
+        is PoiFieldState.Unavailable -> state.reason
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DetailInfoRow(
@@ -200,40 +221,63 @@ private fun PlaceDetailBody(
             primaryText = phoneText,
             secondaryText = null
         )
-        Button(
-            onClick = onShowRoute,
+        PlaceDetailActions(
+            detail = detail,
+            onShowRoute = onShowRoute,
+            onDialUri = onDialUri
+        )
+    }
+}
+
+@Composable
+private fun PlaceDetailActions(
+    detail: EmergencyPoiDetailUiState,
+    onShowRoute: () -> Unit,
+    onDialUri: (String, String) -> Unit
+) {
+    Button(
+        onClick = onShowRoute,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(EmergencyServicesDialogTags.ROUTE_BUTTON)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Directions,
+            contentDescription = null,
+            modifier = Modifier.size(SMALL_ICON_SIZE).padding(end = 6.dp)
+        )
+        Text("Show Route on Map")
+    }
+    val resolvedPhone = detail.phoneState as? PoiFieldState.Resolved
+    val dialUri = resolvedPhone?.dialUri
+    if (resolvedPhone != null && !dialUri.isNullOrBlank()) {
+        FilledTonalButton(
+            onClick = { onDialUri(dialUri, resolvedPhone.value) },
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag(EmergencyServicesDialogTags.ROUTE_BUTTON)
+                .testTag(EmergencyServicesDialogTags.CALL_BUTTON)
         ) {
             Icon(
-                imageVector = Icons.Default.Directions,
+                imageVector = Icons.Default.Call,
                 contentDescription = null,
                 modifier = Modifier.size(SMALL_ICON_SIZE).padding(end = 6.dp)
             )
-            Text("Show Route on Map")
+            Text(resolvedPhone.ctaLabel ?: "Dial ${resolvedPhone.value}")
         }
-        place.phoneNumber?.let { phone ->
-            FilledTonalButton(
-                onClick = { onDialNumber(phone) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag(EmergencyServicesDialogTags.CALL_BUTTON)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Call,
-                    contentDescription = null,
-                    modifier = Modifier.size(SMALL_ICON_SIZE).padding(end = 6.dp)
-                )
-                Text("Dial $phone")
-            }
-        }
+    }
+    detail.dialerNotice?.let { notice ->
         Text(
-            text = "Tap dialog to plot route on map until Find Me or Camera is pressed.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.secondary
+            text = notice,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.testTag(EmergencyServicesDialogTags.DIALER_NOTICE)
         )
     }
+    Text(
+        text = "Tap dialog to plot route on map until Find Me or Camera is pressed.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.secondary
+    )
 }
 
 @Composable
@@ -257,17 +301,5 @@ private fun DetailInfoRow(
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
             }
         }
-    }
-}
-
-private fun launchDialer(context: Context, phoneNumber: String) {
-    val sanitized = phoneNumber.filter { it.isDigit() || it == '+' }
-    if (sanitized.isEmpty()) return
-    val intent = Intent(Intent.ACTION_DIAL, "tel:$sanitized".toUri())
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-        context.startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-        // Device without a telephony dialer; phone number remains visible on screen.
     }
 }

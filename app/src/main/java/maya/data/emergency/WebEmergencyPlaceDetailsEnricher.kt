@@ -10,6 +10,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import maya.domain.emergency.EmergencyPlaceDetailsEnricher
+import maya.domain.emergency.EmergencyPoiSecondaryLookupPort
+import maya.domain.emergency.EmergencyPoiSecondaryLookupResult
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServiceType
 import maya.domain.location.NetworkConnectivityProvider
@@ -32,16 +34,15 @@ data class PlaceEnrichmentEndpoints(
 )
 
 /**
- * Web-gated, zero-API-key [EmergencyPlaceDetailsEnricher] that fills missing street address and
- * non-emergency switchboard phone numbers when an internet connection is available:
- * 1. OpenStreetMap Nominatim reverse-geocode (`addressdetails=1&extratags=1`) for street/postcode
- *    and campus `phone`/`wikidata` extratags.
+ * Web-gated, zero-API-key [EmergencyPlaceDetailsEnricher] and [EmergencyPoiSecondaryLookupPort]
+ * that fills missing street address and non-emergency switchboard phone numbers when an internet
+ * connection is available:
+ * 1. OpenStreetMap Nominatim reverse-geocode (`addressdetails=1&extratags=1`) for street/postcode,
+ *    ISO `country_code`, and campus `phone`/`wikidata` extratags.
  * 2. Focused 350 m Overpass campus tag lookup if the picked A&E/Police pin (e.g., an
  *    `emergency_ward_entrance` node) lacked the enclosing hospital's phone or Wikidata QID.
  * 3. Wikidata `P1329` (official switchboard phone) / `P6375` (street address) lookup if a QID
  *    was discovered and phone is still missing.
- * 4. Honest UK non-emergency fallback (`111` for A&E, `101` for Police) if the facility is in `gb`
- *    and no switchboard number is listed in OSM or Wikidata.
  */
 class WebEmergencyPlaceDetailsEnricher(
     private val networkConnectivityProvider: NetworkConnectivityProvider,
@@ -49,7 +50,7 @@ class WebEmergencyPlaceDetailsEnricher(
     private val endpoints: PlaceEnrichmentEndpoints = PlaceEnrichmentEndpoints(),
     private val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
-) : EmergencyPlaceDetailsEnricher {
+) : EmergencyPlaceDetailsEnricher, EmergencyPoiSecondaryLookupPort {
 
     override suspend fun enrichIfNeeded(
         place: EmergencyServicePlace
@@ -61,6 +62,33 @@ class WebEmergencyPlaceDetailsEnricher(
             withContext(ioDispatcher) { performWebEnrichment(place) }
         }
     }
+
+    override suspend fun lookupAddressAndCountry(
+        poi: EmergencyServicePlace
+    ): EmergencyPoiSecondaryLookupResult = if (!networkConnectivityProvider.isOnline()) {
+        EmergencyPoiSecondaryLookupResult()
+    } else {
+        withContext(ioDispatcher) {
+            val nominatim = fetchNominatim(poi.latitude, poi.longitude)
+            EmergencyPoiSecondaryLookupResult(
+                address = nominatim?.address,
+                phoneNumber = nominatim?.phoneNumber,
+                countryCode = nominatim?.countryCode
+            )
+        }
+    }
+
+    override suspend fun lookupPhone(poi: EmergencyServicePlace): String? =
+        if (!networkConnectivityProvider.isOnline()) {
+            null
+        } else {
+            withContext(ioDispatcher) {
+                val campus = fetchCampusTags(poi)
+                campus?.phoneNumber ?: campus?.wikidataId?.let { qid ->
+                    fetchWikidata(qid)?.phoneNumber
+                }
+            }
+        }
 
     private suspend fun performWebEnrichment(place: EmergencyServicePlace): EmergencyServicePlace {
         val nominatim = fetchNominatim(place.latitude, place.longitude)
@@ -129,7 +157,13 @@ class WebEmergencyPlaceDetailsEnricher(
         val lonStr = String.format(Locale.US, "%.6f", lon)
         val base = endpoints.nominatimReverseUrl
         val url = "$base?format=jsonv2&lat=$latStr&lon=$lonStr&addressdetails=1&extratags=1&zoom=18"
-        val body = executeGet(url) ?: return null
+        val request = Request.Builder()
+            .url(url)
+            .header(HEADER_USER_AGENT, OverpassEmergencyServicesDataSource.USER_AGENT_VALUE)
+            .header(HEADER_ACCEPT, MIME_JSON)
+            .get()
+            .build()
+        val body = executeRequest(request) ?: return null
         return WebEmergencyPlaceDetailsParser.parseNominatim(body)
     }
 
@@ -140,38 +174,31 @@ class WebEmergencyPlaceDetailsEnricher(
         val query = "[out:json][timeout:$OVERPASS_TIMEOUT_SECONDS];" +
             "nwr[\"amenity\"=\"$amenity\"](around:$CAMPUS_RADIUS_METERS,$latStr,$lonStr);" +
             "out tags;"
-        val body = executePost(endpoints.overpassUrl, query) ?: return null
+        val request = Request.Builder()
+            .url(endpoints.overpassUrl)
+            .header(HEADER_USER_AGENT, OverpassEmergencyServicesDataSource.USER_AGENT_VALUE)
+            .post(FormBody.Builder().add("data", query).build())
+            .build()
+        val body = executeRequest(request) ?: return null
         return WebEmergencyPlaceDetailsParser.parseCampusOverpass(body)
     }
 
     private suspend fun fetchWikidata(qid: String): WikidataEnrichment? {
         val url = "${endpoints.wikidataBaseUrl.trimEnd('/')}/$qid.json"
-        val body = executeGet(url) ?: return null
-        return WebEmergencyPlaceDetailsParser.parseWikidata(body, qid)
-    }
-
-    private suspend fun executeGet(url: String): String? {
         val request = Request.Builder()
             .url(url)
             .header(HEADER_USER_AGENT, OverpassEmergencyServicesDataSource.USER_AGENT_VALUE)
             .header(HEADER_ACCEPT, MIME_JSON)
             .get()
             .build()
-        return withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
-            enqueueAndRead(callFactory.newCall(request))
-        }
+        val body = executeRequest(request) ?: return null
+        return WebEmergencyPlaceDetailsParser.parseWikidata(body, qid)
     }
 
-    private suspend fun executePost(url: String, data: String): String? {
-        val request = Request.Builder()
-            .url(url)
-            .header(HEADER_USER_AGENT, OverpassEmergencyServicesDataSource.USER_AGENT_VALUE)
-            .post(FormBody.Builder().add("data", data).build())
-            .build()
-        return withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
+    private suspend fun executeRequest(request: Request): String? =
+        withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
             enqueueAndRead(callFactory.newCall(request))
         }
-    }
 
     private suspend fun enqueueAndRead(call: Call): String? =
         suspendCancellableCoroutine { continuation ->

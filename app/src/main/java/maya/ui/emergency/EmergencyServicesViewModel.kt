@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import maya.domain.emergency.EmergencyDelayProvider
 import maya.domain.emergency.EmergencyPlaceDetailsEnricher
+import maya.domain.emergency.EmergencyPoiContactDetails
 import maya.domain.emergency.EmergencyPoiDataSourceType
 import maya.domain.emergency.EmergencyRoute
 import maya.domain.emergency.EmergencyRouteRepository
@@ -19,11 +20,13 @@ import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServicesResult
 import maya.domain.emergency.NearbyEmergencyServices
 import maya.domain.emergency.NetworkTransitionObserver
+import maya.domain.emergency.PoiFieldState
 import maya.domain.location.LocationProvider
 import maya.domain.model.GuidanceResult
 import maya.domain.model.TelemetryValidators
 import maya.domain.usecase.FindNearestEmergencyServicesUseCase
 import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
+import maya.domain.usecase.ResolveEmergencyPoiDetailsUseCase
 
 private typealias EmergencyLookupAction = suspend (Double?, Double?, Boolean) -> EmergencyServicesResult
 
@@ -34,13 +37,15 @@ data class EmergencyServicesAssistDeps(
     val locationProvider: LocationProvider? = null,
     val networkTransitionObserver: NetworkTransitionObserver? = null,
     val placeDetailsEnricher: EmergencyPlaceDetailsEnricher? = null,
+    val resolvePoiDetailsUseCase: ResolveEmergencyPoiDetailsUseCase? = null,
     val routeRepository: EmergencyRouteRepository? = null,
     val delayProvider: EmergencyDelayProvider = EmergencyDelayProvider { delay(it) }
 )
 
 /**
  * MVVM + UDF ViewModel driving the resilient map-plotted Police Station & A&E overlay
- * (`DEC-013` / Spec `DEC-007`), web-gated A&E/Police detail enrichment, and persistent map
+ * (`DEC-013` / Spec `DEC-007`), per-field bounded detail sheet resolution with UK `101`/`111`
+ * fallback and `poiId`-keyed Job cancellation (`DEC-014` / Spec `DEC-008`), and persistent map
  * routing until `Find Me` or `Camera` is pressed again.
  */
 class EmergencyServicesViewModel private constructor(
@@ -97,6 +102,7 @@ class EmergencyServicesViewModel private constructor(
 
     private var activeSearchJob: Job? = null
     private var autoRefreshJob: Job? = null
+    private var activePoiLookupId: String? = null
     private var enrichJob: Job? = null
     private var routeJob: Job? = null
     private var lastKnownLatitude: Double? = null
@@ -162,30 +168,71 @@ class EmergencyServicesViewModel private constructor(
     fun onSelectPlace(place: EmergencyServicePlace) {
         enrichJob?.cancel()
         val latestPlace = EmergencyStateReducer.findLatestPlace(mutableUiState.value, place)
-        val needsEnrichment = deps.placeDetailsEnricher != null &&
-            (latestPlace.address.isNullOrBlank() || latestPlace.phoneNumber.isNullOrBlank())
+        activePoiLookupId = latestPlace.id
 
+        val useCase = deps.resolvePoiDetailsUseCase
+        if (useCase != null) {
+            val initialDetail = EmergencyPoiDetailUiState.initialFor(latestPlace)
+            mutableUiState.update { state ->
+                state.copy(
+                    selectedPlace = latestPlace,
+                    selectedPlaceDetail = initialDetail,
+                    isEnrichingSelectedPlace = initialDetail.isStillLoading
+                )
+            }
+            enrichJob = scope.launch {
+                useCase.resolveAsFlow(latestPlace).collect { details ->
+                    if (activePoiLookupId == latestPlace.id) {
+                        mutableUiState.update { state ->
+                            EmergencyStateReducer.applyContactDetails(state, latestPlace.id, details)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val enricher = deps.placeDetailsEnricher
+        val needsEnrichment = enricher != null &&
+            (latestPlace.address.isNullOrBlank() || latestPlace.phoneNumber.isNullOrBlank())
+        val initialDetail = EmergencyPoiDetailUiState.initialFor(latestPlace)
         mutableUiState.update { state ->
             state.copy(
                 selectedPlace = latestPlace,
+                selectedPlaceDetail = initialDetail,
                 isEnrichingSelectedPlace = needsEnrichment
             )
         }
         if (needsEnrichment) {
-            val enricher = requireNotNull(deps.placeDetailsEnricher)
             enrichJob = scope.launch {
-                val enriched = enricher.enrichIfNeeded(latestPlace)
-                mutableUiState.update { state ->
-                    EmergencyStateReducer.applyEnrichedPlace(state, latestPlace.id, enriched)
+                val enriched = requireNotNull(enricher).enrichIfNeeded(latestPlace)
+                if (activePoiLookupId == latestPlace.id) {
+                    mutableUiState.update { state ->
+                        EmergencyStateReducer.applyEnrichedPlace(state, latestPlace.id, enriched)
+                    }
                 }
             }
         }
     }
 
     fun onClearSelectedPlace() {
+        activePoiLookupId = null
         enrichJob?.cancel()
         mutableUiState.update { state ->
-            state.copy(selectedPlace = null, isEnrichingSelectedPlace = false)
+            state.copy(
+                selectedPlace = null,
+                selectedPlaceDetail = null,
+                isEnrichingSelectedPlace = false
+            )
+        }
+    }
+
+    fun onDialerUnavailable(displayNumber: String) {
+        val message = "No phone dialer app available on this device — number: $displayNumber"
+        mutableUiState.update { state ->
+            state.copy(
+                selectedPlaceDetail = state.selectedPlaceDetail?.copy(dialerNotice = message)
+            )
         }
     }
 
@@ -200,12 +247,14 @@ class EmergencyServicesViewModel private constructor(
             lastKnownLatitude = knownLatitude
             lastKnownLongitude = knownLongitude
         }
+        activePoiLookupId = null
         enrichJob?.cancel()
         routeJob?.cancel()
         val target = EmergencyStateReducer.findLatestPlace(mutableUiState.value, place)
         mutableUiState.update { state ->
             state.copy(
                 selectedPlace = null,
+                selectedPlaceDetail = null,
                 isEnrichingSelectedPlace = false,
                 isLoadingRoute = true,
                 statusMessage = "Building route to ${target.name}…",
@@ -213,7 +262,8 @@ class EmergencyServicesViewModel private constructor(
             )
         }
         routeJob = scope.launch {
-            val coords = resolveCoordinates(
+            val coords = EmergencyStateReducer.resolveCoordinates(
+                locationProvider = deps.locationProvider,
                 knownLatitude = knownLatitude ?: lastKnownLatitude,
                 knownLongitude = knownLongitude ?: lastKnownLongitude
             )
@@ -243,6 +293,7 @@ class EmergencyServicesViewModel private constructor(
     fun onHideOverlay() {
         activeSearchJob?.cancel()
         autoRefreshJob?.cancel()
+        activePoiLookupId = null
         enrichJob?.cancel()
         routeJob?.cancel()
         mutableUiState.update { state ->
@@ -253,6 +304,7 @@ class EmergencyServicesViewModel private constructor(
                 isStaleCache = false,
                 canRetry = false,
                 selectedPlace = null,
+                selectedPlaceDetail = null,
                 isEnrichingSelectedPlace = false,
                 activeRoute = null,
                 isLoadingRoute = false,
@@ -294,12 +346,17 @@ class EmergencyServicesViewModel private constructor(
                 isLoading = true,
                 canRetry = false,
                 selectedPlace = if (keepExistingPins) state.selectedPlace else null,
+                selectedPlaceDetail = if (keepExistingPins) state.selectedPlaceDetail else null,
                 statusMessage = LOADING_MESSAGE,
                 errorMessage = null
             )
         }
         activeSearchJob = scope.launch {
-            val coords = resolveCoordinates(knownLatitude, knownLongitude)
+            val coords = EmergencyStateReducer.resolveCoordinates(
+                locationProvider = deps.locationProvider,
+                knownLatitude = knownLatitude,
+                knownLongitude = knownLongitude
+            )
             val result = lookupAction(coords?.first, coords?.second, forceRefresh)
             mutableUiState.update { state ->
                 when (result) {
@@ -311,21 +368,6 @@ class EmergencyServicesViewModel private constructor(
                         EmergencyStateReducer.applyFailure(state, result.message)
                 }
             }
-        }
-    }
-
-    private suspend fun resolveCoordinates(
-        knownLatitude: Double?,
-        knownLongitude: Double?
-    ): Pair<Double, Double>? {
-        val validKnown = knownLatitude != null &&
-            knownLongitude != null &&
-            TelemetryValidators.areValidCoordinates(knownLatitude, knownLongitude)
-        return if (validKnown) {
-            requireNotNull(knownLatitude) to requireNotNull(knownLongitude)
-        } else {
-            val fix = deps.locationProvider?.takeIf { it.isLocationEnabled() }?.getCurrentFix()
-            (fix as? GuidanceResult.Success)?.value?.let { it.latitude to it.longitude }
         }
     }
 
@@ -341,6 +383,22 @@ class EmergencyServicesViewModel private constructor(
 }
 
 private object EmergencyStateReducer {
+    suspend fun resolveCoordinates(
+        locationProvider: LocationProvider?,
+        knownLatitude: Double?,
+        knownLongitude: Double?
+    ): Pair<Double, Double>? {
+        val validKnown = knownLatitude != null &&
+            knownLongitude != null &&
+            TelemetryValidators.areValidCoordinates(knownLatitude, knownLongitude)
+        return if (validKnown) {
+            requireNotNull(knownLatitude) to requireNotNull(knownLongitude)
+        } else {
+            val fix = locationProvider?.takeIf { it.isLocationEnabled() }?.getCurrentFix()
+            (fix as? GuidanceResult.Success)?.value?.let { it.latitude to it.longitude }
+        }
+    }
+
     fun findLatestPlace(
         state: EmergencyServicesUiState,
         fallback: EmergencyServicePlace
@@ -391,31 +449,81 @@ private object EmergencyStateReducer {
         errorMessage = message
     )
 
+    fun applyContactDetails(
+        state: EmergencyServicesUiState,
+        placeId: String,
+        details: EmergencyPoiContactDetails
+    ): EmergencyServicesUiState {
+        val basePlace = state.selectedPlace?.takeIf { it.id == placeId } ?: return state
+        val resolvedAddr = (details.addressState as? PoiFieldState.Resolved)?.value
+        val resolvedPhone = details.phoneState as? PoiFieldState.Resolved
+        val updatedPlace = basePlace.copy(
+            address = resolvedAddr ?: basePlace.address,
+            phoneNumber = resolvedPhone?.value ?: basePlace.phoneNumber,
+            phoneLabel = resolvedPhone?.label ?: basePlace.phoneLabel
+        )
+        val detailUi = EmergencyPoiDetailUiState(
+            poi = updatedPlace,
+            addressState = details.addressState,
+            phoneState = details.phoneState,
+            dialerNotice = state.selectedPlaceDetail?.takeIf { it.poi.id == placeId }?.dialerNotice
+        )
+        return replaceCachedPlace(state, placeId, updatedPlace).copy(
+            selectedPlace = updatedPlace,
+            selectedPlaceDetail = detailUi,
+            isEnrichingSelectedPlace = detailUi.isStillLoading
+        )
+    }
+
     fun applyEnrichedPlace(
         state: EmergencyServicesUiState,
         placeId: String,
         enriched: EmergencyServicePlace
     ): EmergencyServicesUiState {
+        val isCurrent = state.selectedPlace?.id == placeId
+        val updatedDetail = if (isCurrent) {
+            EmergencyPoiDetailUiState(
+                poi = enriched,
+                addressState = enriched.address?.let { PoiFieldState.Resolved(it) }
+                    ?: PoiFieldState.Unavailable(ResolveEmergencyPoiDetailsUseCase.ADDRESS_UNAVAILABLE_TEXT),
+                phoneState = enriched.phoneNumber?.let { phone ->
+                    PoiFieldState.Resolved(
+                        value = phone,
+                        label = enriched.phoneLabel ?: ResolveEmergencyPoiDetailsUseCase.DIRECT_PHONE_LABEL,
+                        dialUri = maya.domain.emergency.EmergencyPoiPhoneSanitizer.formatDialUri(phone),
+                        ctaLabel = "Dial $phone"
+                    )
+                } ?: PoiFieldState.Unavailable(ResolveEmergencyPoiDetailsUseCase.PHONE_UNAVAILABLE_TEXT)
+            )
+        } else {
+            state.selectedPlaceDetail
+        }
+        return replaceCachedPlace(state, placeId, enriched).copy(
+            selectedPlace = if (isCurrent) enriched else state.selectedPlace,
+            selectedPlaceDetail = updatedDetail,
+            isEnrichingSelectedPlace = false
+        )
+    }
+
+    private fun replaceCachedPlace(
+        state: EmergencyServicesUiState,
+        placeId: String,
+        updated: EmergencyServicePlace
+    ): EmergencyServicesUiState {
         val updatedServices = state.services?.let { s ->
             s.copy(
-                policeStation = if (s.policeStation?.id == placeId) enriched else s.policeStation,
+                policeStation = if (s.policeStation?.id == placeId) updated else s.policeStation,
                 accidentAndEmergency = if (s.accidentAndEmergency?.id == placeId) {
-                    enriched
+                    updated
                 } else {
                     s.accidentAndEmergency
                 }
             )
         }
-        val updatedSelected = if (state.selectedPlace?.id == placeId) enriched else state.selectedPlace
         val updatedRoute = state.activeRoute?.let { r ->
-            if (r.destination.id == placeId) r.copy(destination = enriched) else r
+            if (r.destination.id == placeId) r.copy(destination = updated) else r
         }
-        return state.copy(
-            services = updatedServices,
-            selectedPlace = updatedSelected,
-            isEnrichingSelectedPlace = false,
-            activeRoute = updatedRoute
-        )
+        return state.copy(services = updatedServices, activeRoute = updatedRoute)
     }
 
     fun applyRoute(

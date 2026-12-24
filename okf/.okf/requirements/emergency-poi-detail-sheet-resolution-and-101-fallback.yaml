@@ -2,9 +2,9 @@ okf_version: "0.1"
 type: "requirement"
 id: "emergency-poi-detail-sheet-resolution-and-101-fallback"
 project: "mayaGuideme"
-status: "draft_pending_review"
+status: "approved"
 priority: "high"
-updated_at: "2026-12-24T20:26:00Z"
+updated_at: "2026-12-24T20:56:00Z"
 decision_ref: "DEC-008"
 companion_specs:
   - "emergency-services-overlay-resilience-and-caching (DEC-007)"
@@ -61,7 +61,7 @@ scenarios:
   - number: 1
     id: "top-loading-subtitle-tracks-only-unresolved-fields-and-clears-on-completion"
     name: "Top loading spinner subtitle updates immediately on partial resolution and hides once both fields finish"
-    status: "pending"
+    status: "verified"
     given:
       - "The Police & A&E map overlay is active on GuidanceScreen"
       - "The user taps a Police or A&E pin whose street address resolves before non-emergency phone enrichment completes"
@@ -77,7 +77,7 @@ scenarios:
   - number: 2
     id: "uk-police-poi-without-listed-phone-falls-back-to-101-with-dial-cta"
     name: "UK Police station with no direct OSM phone tag settles cleanly to 101 and shows Dial 101"
-    status: "pending"
+    status: "verified"
     given:
       - "The user taps a Police station pin located within the United Kingdom (e.g. Thames Valley Police Headquarters South, 51.81346, -1.27819)"
       - "The OSM element has no valid non-emergency phone / contact:phone tag and secondary lookup returns no direct station number"
@@ -92,7 +92,7 @@ scenarios:
   - number: 3
     id: "police-poi-with-valid-direct-osm-switchboard-displays-station-number"
     name: "Police station with a valid OSM non-emergency phone tag displays its direct switchboard number"
-    status: "pending"
+    status: "verified"
     given:
       - "The user taps a Police station pin whose OSM tags include contact:phone = '+44 1865 841148'"
     when:
@@ -105,7 +105,7 @@ scenarios:
     id: "secondary-enrichment-timeout-settles-within-2500ms-without-hanging-spinner"
     name: "Slow or unresponsive secondary lookup times out cleanly within 2.5 seconds to deterministic fallbacks"
     type: "negative"
-    status: "pending"
+    status: "verified"
     given:
       - "The user taps a UK Police station pin missing both pre-cached street address and direct OSM phone tag"
       - "The network enrichment endpoint hangs beyond 2,500 ms on shared hotel Wi-Fi or weak mobile signal"
@@ -121,7 +121,7 @@ scenarios:
     id: "emergency-999-or-112-in-osm-phone-tag-is-never-shown-as-non-emergency"
     name: "Raw OSM phone tag containing 999 or 112 is rejected from the non-emergency slot"
     type: "negative"
-    status: "pending"
+    status: "verified"
     given:
       - "A UK Police POI has a misconfigured OSM tag phone = '999' or '112'"
     when:
@@ -135,7 +135,7 @@ scenarios:
     id: "non-uk-poi-without-direct-phone-omits-uk-101-and-111-fallbacks"
     name: "POI outside the United Kingdom without a direct phone tag shows honest unavailable text instead of UK 101/111"
     type: "negative"
-    status: "pending"
+    status: "verified"
     given:
       - "The user taps a Police or Hospital pin located outside UK jurisdiction (countryCode != 'GB' and outside UK bounding region) that has no direct OSM phone tag"
     when:
@@ -149,7 +149,7 @@ scenarios:
     id: "rapid-pin-switch-or-sheet-dismiss-cancels-stale-enrichment-and-handles-missing-dialer"
     name: "Switching pins cancels stale lookups and devices without a telephony dialer do not crash"
     type: "negative"
-    status: "pending"
+    status: "verified"
     given:
       - "Enrichment is in flight for Police Pin A, OR the user taps 'Dial 101' on a Wi-Fi-only tablet with no dialer activity"
     when:

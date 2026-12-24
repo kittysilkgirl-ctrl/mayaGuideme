@@ -1,5 +1,8 @@
 package maya.ui.guidance
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,8 +30,12 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.share.ShareChannel
 import maya.domain.share.ShareRecipientDialogUiState
+import maya.ui.emergency.EmergencyPoiDetailUiState
+import maya.ui.emergency.EmergencyServicesDialog
 
 private val HUD_ACTION_BUTTON_TOUCH_SIZE = 48.dp
 
@@ -410,4 +417,44 @@ fun QuotaExceededDialog(
             }
         }
     )
+}
+
+/**
+ * Guidance dialog host for the Emergency POI Detail Sheet (`DEC-014` / Spec `DEC-008`),
+ * rendering strictly vertical per-field status and zero-`CALL_PHONE` `ACTION_DIAL` handoff.
+ */
+@Composable
+fun EmergencyPoiDetailDialog(
+    detailState: EmergencyPoiDetailUiState?,
+    onDismiss: () -> Unit,
+    onShowRoute: (EmergencyServicePlace) -> Unit,
+    onDialerUnavailable: (String) -> Unit
+) {
+    EmergencyServicesDialog(
+        selectedPlace = detailState?.poi,
+        onDismiss = onDismiss,
+        detailState = detailState,
+        onShowRoute = onShowRoute,
+        onDialerUnavailable = onDialerUnavailable
+    )
+}
+
+/**
+ * Zero-permission `Intent.ACTION_DIAL` handoff (`tel:<digits>`) wrapped safely against
+ * [ActivityNotFoundException] for Wi-Fi-only tablets without a telephony dialer (`DEC-014`).
+ */
+fun launchEmergencyDialer(
+    context: Context,
+    dialUri: String,
+    displayNumber: String,
+    onDialerUnavailable: (String) -> Unit
+) {
+    if (!dialUri.startsWith("tel:")) return
+    val intent = Intent(Intent.ACTION_DIAL, dialUri.toUri())
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        onDialerUnavailable(displayNumber)
+    }
 }

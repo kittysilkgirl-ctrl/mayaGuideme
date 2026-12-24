@@ -82,11 +82,12 @@ import maya.domain.usecase.GetNotesUseCase
 import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
 import maya.domain.usecase.ReconcileLocationUseCase
 import maya.domain.usecase.ReconcileRuntimeOptions
+import maya.domain.usecase.ResolveEmergencyPoiDetailsUseCase
 import maya.domain.usecase.ResolveGuidanceLocationUseCase
 import maya.domain.usecase.SaveNoteUseCase
 import maya.ui.emergency.EmergencyServicesAssistDeps
-import maya.ui.emergency.EmergencyServicesDialog
 import maya.ui.emergency.EmergencyServicesViewModel
+import maya.ui.guidance.EmergencyPoiDetailDialog
 import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
@@ -214,6 +215,10 @@ class MainActivity : ComponentActivity() {
 
     private fun buildEmergencyServicesViewModel(): EmergencyServicesViewModel {
         val networkProvider = AndroidNetworkConnectivityProvider(applicationContext)
+        val detailsEnricher = WebEmergencyPlaceDetailsEnricher(
+            networkConnectivityProvider = networkProvider,
+            diagnosticsLogger = diagnosticsLogger
+        )
         return EmergencyServicesViewModel(
             loadNearbyUseCase = LoadNearbyEmergencyServicesUseCase(
                 repository = EmergencyServicesRepositoryImpl(
@@ -231,9 +236,9 @@ class MainActivity : ComponentActivity() {
                 networkTransitionObserver = AndroidNetworkTransitionObserver(
                     context = applicationContext
                 ),
-                placeDetailsEnricher = WebEmergencyPlaceDetailsEnricher(
-                    networkConnectivityProvider = networkProvider,
-                    diagnosticsLogger = diagnosticsLogger
+                placeDetailsEnricher = detailsEnricher,
+                resolvePoiDetailsUseCase = ResolveEmergencyPoiDetailsUseCase(
+                    secondaryLookupPort = detailsEnricher
                 ),
                 routeRepository = OsrmEmergencyRouteRepository(
                     networkConnectivityProvider = networkProvider,
@@ -600,14 +605,14 @@ private object LocalNotesModalHost {
     ) {
         val emergencyState by viewModels.emergency.uiState.collectAsState()
         val guidanceState by viewModels.guidance.uiState.collectAsState()
-        EmergencyServicesDialog(
-            selectedPlace = emergencyState.selectedPlace,
+        EmergencyPoiDetailDialog(
+            detailState = emergencyState.selectedPlaceDetail,
             onDismiss = viewModels.emergency::onClearSelectedPlace,
-            isEnrichingDetails = emergencyState.isEnrichingSelectedPlace,
             onShowRoute = { place ->
                 val loc = guidanceState.resolvedLocation
                 viewModels.emergency.onShowRouteToPlace(place, loc?.latitude, loc?.longitude)
-            }
+            },
+            onDialerUnavailable = viewModels.emergency::onDialerUnavailable
         )
         if (!isNotesVisible) return
         val notesState by viewModels.notes.uiState.collectAsState()
