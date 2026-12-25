@@ -8,10 +8,10 @@ import maya.domain.notes.NotesLoadResult
 import maya.domain.notes.NotesRepository
 
 /**
- * IO-dispatched [NotesRepository] delegating strictly to [EncryptedNotesLocalDataSource] on-device.
+ * IO-dispatched [NotesRepository] delegating strictly to [NotesLocalDataSource] on-device.
  */
 class NotesRepositoryImpl(
-    private val localDataSource: EncryptedNotesLocalDataSource,
+    private val localDataSource: NotesLocalDataSource,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : NotesRepository {
 

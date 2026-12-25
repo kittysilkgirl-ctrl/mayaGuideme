@@ -23,7 +23,8 @@ import maya.domain.model.TelemetryValidators
 data class TelemetryCollectionConfig(
     val gpsTimeoutMs: Long = TelemetryValidators.DEFAULT_GPS_TIMEOUT_MS,
     val maxFixAgeMs: Long = TelemetryValidators.DEFAULT_MAX_FIX_AGE_MS,
-    val cellTimeoutMs: Long = TelemetryValidators.DEFAULT_CELL_TIMEOUT_MS
+    val cellTimeoutMs: Long = TelemetryValidators.DEFAULT_CELL_TIMEOUT_MS,
+    val idGenerator: () -> String = { UUID.randomUUID().toString() }
 )
 
 /**
@@ -36,14 +37,31 @@ data class TelemetryCollectionConfig(
  * - Both a valid 768px grayscale image and a fresh GPS fix (`<= 30s`, timeout `5s`) are mandatory for edge calls.
  * - Cellular telemetry (`2s` timeout) is best-effort and omitted (`null`) when unavailable.
  */
+/**
+ * Domain interactor contract for [ResolveGuidanceLocationUseCase], enabling Kotlin `by` decorators.
+ */
+interface ResolveGuidanceLocationInteractor {
+    val diagnosticsLogger: GuidanceDiagnosticsLogger
+
+    suspend fun acquireGpsAnchor(consentGranted: Boolean): GuidanceResult<ResolvedLocation>
+
+    suspend fun execute(
+        image: EncodedSpatialImage,
+        consentGranted: Boolean,
+        geminiApiKey: String?,
+        what3wordsApiKey: String?,
+        onGpsAnchored: (ResolvedLocation) -> Unit = {}
+    ): GuidanceResult<ResolvedLocation>
+}
+
 class ResolveGuidanceLocationUseCase(
     private val locationProvider: LocationProvider,
     private val cellularProvider: CellularTelemetryProvider,
     private val edgeClient: SpatialEdgeClient,
     private val config: TelemetryCollectionConfig = TelemetryCollectionConfig(),
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
-    val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger
-) {
+    override val diagnosticsLogger: GuidanceDiagnosticsLogger = NoOpGuidanceDiagnosticsLogger
+) : ResolveGuidanceLocationInteractor {
 
     /**
      * Acquires a single-shot validated GPS/indoor anchor for immediate street-level map centering
@@ -52,7 +70,7 @@ class ResolveGuidanceLocationUseCase(
      * Verified by:
      * - ResolveGuidanceLocationUseCaseTest.`acquireGpsAnchor resolves immediate GPS anchor or blocks without consent`
      */
-    suspend fun acquireGpsAnchor(
+    override suspend fun acquireGpsAnchor(
         consentGranted: Boolean
     ): GuidanceResult<ResolvedLocation> = when {
         !consentGranted -> {
@@ -104,12 +122,12 @@ class ResolveGuidanceLocationUseCase(
      * - ResolveGuidanceLocationUseCaseTest.`propagates EdgeQuotaExceeded for HTTP 429 handling`
      * - ResolveGuidanceLocationUseCaseTest.`emits onGpsAnchored immediately before edge client resolves`
      */
-    suspend fun execute(
+    override suspend fun execute(
         image: EncodedSpatialImage,
         consentGranted: Boolean,
         geminiApiKey: String?,
         what3wordsApiKey: String?,
-        onGpsAnchored: (ResolvedLocation) -> Unit = {}
+        onGpsAnchored: (ResolvedLocation) -> Unit
     ): GuidanceResult<ResolvedLocation> = when {
         !consentGranted -> {
             diagnosticsLogger.logFailure("resolve_consent", GuidanceError.ConsentRequired)
@@ -163,7 +181,7 @@ class ResolveGuidanceLocationUseCase(
                         val fix = validatedGps.value
                         onGpsAnchored(fix.toGpsAnchoredLocation())
                         val payload = AtomicLocationPayload(
-                            captureId = UUID.randomUUID().toString(),
+                            captureId = config.idGenerator(),
                             timestampEpochMs = clockEpochMs(),
                             gps = fix,
                             cellular = cellDeferred.await(),

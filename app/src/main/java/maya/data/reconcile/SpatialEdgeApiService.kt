@@ -7,6 +7,8 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import maya.data.network.HttpClientFactory
+import maya.data.network.HttpClientTimeouts
 import maya.domain.reconcile.SpatialQuotaErrorCarrier
 import maya.domain.reconcile.SpatialQuotaFailure
 import okhttp3.Call
@@ -55,14 +57,28 @@ class SpatialEdgeHttpException(
 }
 
 /**
+ * Contract for dispatching spatial reconciliation and health warm-up calls to `maya-spatial-edge`,
+ * enabling Kotlin class-delegation (`by`) decorators without altering HTTP transport logic.
+ */
+interface SpatialEdgeApiClient {
+    suspend fun reconcile(
+        endpoint: SpatialEdgeEndpointConfig,
+        requestDto: SpatialReconcileRequestDto
+    ): SpatialReconcileResponseDto
+
+    suspend fun warmUp(baseUrl: String): Boolean
+}
+
+/**
  * OkHttp service client for `POST /v1/spatial/reconcile` enforcing HTTPS transport, zero static
  * `Authorization: Bearer` headers, required `X-Consent-Granted` / `X-Correlation-ID` /
  * `X-Maya-Install-Id` headers, optional trimmed `X-Gemini-Api-Key` / `X-What3Words-Api-Key`
  * headers, and cooperative Coroutine cancellation.
  */
 class SpatialEdgeApiService(
-    private val callFactory: Call.Factory = defaultClient()
-) {
+    private val callFactory: Call.Factory = defaultClient(),
+    private val correlationIdGenerator: () -> String = { UUID.randomUUID().toString() }
+) : SpatialEdgeApiClient {
     private val warmUpCallFactory: Call.Factory =
         (callFactory as? OkHttpClient)?.newBuilder()
             ?.connectTimeout(WARMUP_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -74,7 +90,7 @@ class SpatialEdgeApiService(
      * Dispatches [requestDto] to `<baseUrl>/v1/spatial/reconcile` over HTTPS, cancelling the
      * in-flight OkHttp [Call] immediately if the calling coroutine is cancelled.
      */
-    suspend fun reconcile(
+    override suspend fun reconcile(
         endpoint: SpatialEdgeEndpointConfig,
         requestDto: SpatialReconcileRequestDto
     ): SpatialReconcileResponseDto {
@@ -88,7 +104,7 @@ class SpatialEdgeApiService(
      * carrying zero telemetry, install IDs, API keys, or image data to pre-warm Cloud Run and pool
      * the TLS socket. Swallows all network/HTTP errors silently without throwing.
      */
-    suspend fun warmUp(baseUrl: String): Boolean {
+    override suspend fun warmUp(baseUrl: String): Boolean {
         val base = normalizeHttpsBaseUrl(baseUrl)
         if (base.isEmpty()) return false
         val httpRequest = Request.Builder()
@@ -120,7 +136,7 @@ class SpatialEdgeApiService(
             )
         }
         val correlationId = endpoint.correlationId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: UUID.randomUUID().toString()
+            ?: correlationIdGenerator()
 
         val builder = Request.Builder()
             .url("$base$RECONCILE_PATH")
@@ -157,46 +173,49 @@ class SpatialEdgeApiService(
     private suspend fun executeCancellable(
         request: Request,
         activeCallFactory: Call.Factory
-    ): String =
-        suspendCancellableCoroutine { continuation ->
-            val call = activeCallFactory.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-
-            call.enqueue(
-                object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(e)
-                        }
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        response.use { res ->
-                            if (!continuation.isActive) return
-                            val bodyText = try {
-                                res.body.string()
-                            } catch (ioe: IOException) {
-                                continuation.resumeWithException(ioe)
-                                return
-                            }
-                            if (res.isSuccessful) {
-                                continuation.resume(bodyText)
-                            } else {
-                                val parsedQuotaError = parseSpatialReconcileQuotaErrorDtoOrNull(bodyText)
-                                val codeLabel = parsedQuotaError?.errorCode?.let { " ($it)" }.orEmpty()
-                                continuation.resumeWithException(
-                                    SpatialEdgeHttpException(
-                                        httpStatus = res.code,
-                                        message = "maya-spatial-edge HTTP ${res.code}$codeLabel",
-                                        quotaError = parsedQuotaError
-                                    )
-                                )
-                            }
-                        }
-                    }
+    ): String = suspendCancellableCoroutine { continuation ->
+        val call = activeCallFactory.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(
+            object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
                 }
-            )
+
+                override fun onResponse(call: Call, response: Response) {
+                    handleHttpResponse(response, continuation)
+                }
+            }
+        )
+    }
+
+    private fun handleHttpResponse(
+        response: Response,
+        continuation: kotlinx.coroutines.CancellableContinuation<String>
+    ) {
+        response.use { res ->
+            if (!continuation.isActive) return
+            val bodyText = try {
+                res.body.string()
+            } catch (ioe: IOException) {
+                continuation.resumeWithException(ioe)
+                return
+            }
+            if (res.isSuccessful) {
+                continuation.resume(bodyText)
+            } else {
+                val parsedQuotaError = parseSpatialReconcileQuotaErrorDtoOrNull(bodyText)
+                val codeLabel = parsedQuotaError?.errorCode?.let { " ($it)" }.orEmpty()
+                continuation.resumeWithException(
+                    SpatialEdgeHttpException(
+                        httpStatus = res.code,
+                        message = "maya-spatial-edge HTTP ${res.code}$codeLabel",
+                        quotaError = parsedQuotaError
+                    )
+                )
+            }
         }
+    }
 
     companion object {
         const val MAYA_USER_AGENT = "MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)"
@@ -218,10 +237,14 @@ class SpatialEdgeApiService(
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build()
+        fun defaultClient(baseClient: OkHttpClient = HttpClientFactory.sharedBaseClient): OkHttpClient =
+            HttpClientFactory.derive(
+                timeouts = HttpClientTimeouts(
+                    connectSeconds = CONNECT_TIMEOUT_SECONDS,
+                    readSeconds = READ_TIMEOUT_SECONDS,
+                    writeSeconds = WRITE_TIMEOUT_SECONDS
+                ),
+                baseClient = baseClient
+            )
     }
 }

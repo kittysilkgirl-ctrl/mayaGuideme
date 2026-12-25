@@ -11,6 +11,16 @@ import java.security.GeneralSecurityException
 import maya.domain.notes.MediaLoadResult
 
 /**
+ * Local storage abstraction for encrypted binary media blobs, decoupling [MediaRepositoryImpl]
+ * from concrete filesystem/Tink streaming implementation details.
+ */
+interface MediaLocalDataSource {
+    fun saveEncryptedMedia(mediaId: String, inputStream: InputStream)
+    fun readDecryptedMedia(mediaId: String): MediaLoadResult
+    fun deleteMedia(mediaId: String): Boolean
+}
+
+/**
  * On-device Tink `StreamingAead` (`AES256_GCM_HKDF_4KB`) local binary media store persisting each
  * attachment inside `filesDir/encrypted_media/<mediaId>.enc`.
  *
@@ -22,7 +32,7 @@ import maya.domain.notes.MediaLoadResult
 class EncryptedMediaLocalDataSource(
     private val mediaDir: File,
     private val streamingCipher: MediaStreamingCipher
-) {
+) : MediaLocalDataSource {
     constructor(
         context: Context,
         streamingCipher: MediaStreamingCipher =
@@ -32,10 +42,10 @@ class EncryptedMediaLocalDataSource(
         streamingCipher = streamingCipher
     )
 
-    fun saveEncryptedMedia(mediaId: String, inputStream: InputStream) {
-        val safeId = sanitizeId(mediaId)
+    override fun saveEncryptedMedia(mediaId: String, inputStream: InputStream) {
+        val safeId = EncryptedFileStoreSupport.sanitizeId(mediaId, KIND_LABEL)
         mediaDir.mkdirs()
-        val targetFile = File(mediaDir, "$safeId$ENC_EXTENSION")
+        val targetFile = EncryptedFileStoreSupport.targetEncFile(mediaDir, safeId)
         FileOutputStream(targetFile).use { rawOut ->
             streamingCipher.newEncryptingStream(rawOut, safeId.toByteArray(Charsets.UTF_8)).use { encOut ->
                 inputStream.copyTo(encOut)
@@ -43,13 +53,10 @@ class EncryptedMediaLocalDataSource(
         }
     }
 
-    fun readDecryptedMedia(mediaId: String): MediaLoadResult {
-        val safeId = try {
-            sanitizeId(mediaId)
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-        val targetFile = safeId?.let { File(mediaDir, "$it$ENC_EXTENSION") }?.takeIf { it.isFile }
+    override fun readDecryptedMedia(mediaId: String): MediaLoadResult {
+        val safeId = EncryptedFileStoreSupport.sanitizeIdOrNull(mediaId, KIND_LABEL)
+        val targetFile = safeId?.let { EncryptedFileStoreSupport.targetEncFile(mediaDir, it) }
+            ?.takeIf { it.isFile }
         return if (safeId == null || targetFile == null) {
             MediaLoadResult.Missing
         } else {
@@ -66,43 +73,18 @@ class EncryptedMediaLocalDataSource(
         }
         MediaLoadResult.Available(output.toByteArray())
     } catch (_: GeneralSecurityException) {
-        quarantineFile(targetFile)
+        EncryptedFileStoreSupport.quarantineFile(mediaDir, targetFile)
         MediaLoadResult.Corrupted
     } catch (_: IOException) {
-        quarantineFile(targetFile)
+        EncryptedFileStoreSupport.quarantineFile(mediaDir, targetFile)
         MediaLoadResult.Corrupted
     }
 
-    fun deleteMedia(mediaId: String): Boolean {
-        val safeId = try {
-            sanitizeId(mediaId)
-        } catch (_: IllegalArgumentException) {
-            return false
-        }
-        val targetFile = File(mediaDir, "$safeId$ENC_EXTENSION")
-        return targetFile.isFile && targetFile.delete()
-    }
-
-    private fun quarantineFile(file: File) {
-        val quarantineDir = File(mediaDir, QUARANTINE_DIR_NAME).apply { mkdirs() }
-        val quarantined = File(quarantineDir, "${file.name}.corrupt")
-        if (!file.renameTo(quarantined)) {
-            file.delete()
-        }
-    }
-
-    private fun sanitizeId(rawId: String): String {
-        val trimmed = rawId.trim()
-        require(SAFE_ID_REGEX.matches(trimmed)) {
-            "Invalid media identifier format"
-        }
-        return trimmed
-    }
+    override fun deleteMedia(mediaId: String): Boolean =
+        EncryptedFileStoreSupport.deleteEncFile(mediaDir, mediaId, KIND_LABEL)
 
     internal companion object {
         const val MEDIA_DIR_NAME = "encrypted_media"
-        private const val QUARANTINE_DIR_NAME = "quarantine"
-        private const val ENC_EXTENSION = ".enc"
-        private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
+        private const val KIND_LABEL = "media"
     }
 }

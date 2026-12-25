@@ -10,6 +10,16 @@ interface EmergencyServicesRepository {
         longitude: Double
     ): Result<NearbyEmergencyServices>
 
+    fun peekFreshInMemory(
+        latitude: Double,
+        longitude: Double
+    ): NearbyEmergencyServices? = null
+
+    suspend fun preCacheNearby(
+        latitude: Double,
+        longitude: Double
+    ): EmergencyFetchOutcome = loadNearbyServices(latitude, longitude, forceRefresh = false)
+
     suspend fun loadNearbyServices(
         latitude: Double,
         longitude: Double,

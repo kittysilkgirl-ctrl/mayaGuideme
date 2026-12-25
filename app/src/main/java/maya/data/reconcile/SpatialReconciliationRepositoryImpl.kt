@@ -15,7 +15,7 @@ import maya.domain.reconcile.SpatialSnapshot
  * failures into [Result.failure] while propagating [CancellationException] cooperatively.
  */
 class SpatialReconciliationRepositoryImpl(
-    private val apiService: SpatialEdgeApiService,
+    private val apiService: SpatialEdgeApiClient,
     private val endpointConfigProvider: suspend () -> SpatialEdgeEndpointConfig,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val warmUpBaseUrlProvider: (suspend () -> String)? = null

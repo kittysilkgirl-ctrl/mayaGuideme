@@ -1,6 +1,5 @@
 package maya.domain.reconcile
 
-import java.io.IOException
 import maya.domain.model.GpsFix
 import maya.domain.quota.QuotaChannel
 import maya.domain.quota.QuotaScope
@@ -76,14 +75,6 @@ data class SpatialQuotaFailure(
 interface SpatialQuotaErrorCarrier {
     val quotaFailure: SpatialQuotaFailure?
 }
-
-/**
- * Pure domain [IOException] carrying a structured [SpatialQuotaFailure] for unit tests and domain flows.
- */
-class SpatialQuotaException(
-    override val quotaFailure: SpatialQuotaFailure,
-    message: String = "Spatial quota error: ${quotaFailure.errorCode} (HTTP ${quotaFailure.httpStatus})"
-) : IOException(message), SpatialQuotaErrorCarrier
 
 /**
  * Optional destination coordinate used by `maya-spatial-edge` to compute heading and distance.

@@ -1,9 +1,7 @@
 package maya.ui
 
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -22,7 +20,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,65 +31,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.mayaguideme.service.camera.CameraCaptureService
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import maya.BuildConfig
-import maya.core.storage.TinkDataStorePreferencesStore
-import maya.data.camera.CameraXSpatialCaptureGateway
-import maya.data.emergency.EmergencyServicesRepositoryImpl
-import maya.data.emergency.EncryptedEmergencyPoiCacheStore
-import maya.data.emergency.OsrmEmergencyRouteRepository
-import maya.data.emergency.OverpassEmergencyServicesDataSource
-import maya.data.emergency.WebEmergencyPlaceDetailsEnricher
-import maya.data.location.AndroidCellularTelemetryProvider
-import maya.data.location.AndroidCompassSensorProvider
-import maya.data.location.AndroidNetworkConnectivityProvider
-import maya.data.location.AndroidNetworkTransitionObserver
-import maya.data.location.FusedLocationProvider
-import maya.data.location.HttpWhat3WordsResolver
-import maya.data.logging.LogcatGuidanceDiagnosticsLogger
-import maya.data.notes.EncryptedMediaLocalDataSource
-import maya.data.notes.EncryptedNotesLocalDataSource
-import maya.data.notes.MediaRepositoryImpl
-import maya.data.notes.NotesRepositoryImpl
-import maya.data.notes.TinkNotesCryptoProvider
-import maya.data.reconcile.SpatialEdgeApiService
-import maya.data.reconcile.SpatialEdgeEndpointConfig
-import maya.data.reconcile.SpatialReconciliationRepositoryImpl
+import com.mayaguideme.service.camera.CameraCapturePort
 import maya.data.share.AndroidContactPickerParser
-import maya.data.share.AndroidShareIntentDispatcher
-import maya.data.share.AndroidShareSnapshotCapturer
-import maya.domain.cache.ColdStartCacheSweeper
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.notes.NoteGeoRef
-import maya.domain.share.BuildLocationSharePayloadUseCase
-import maya.domain.share.CaptureHighPassShareBundleUseCase
 import maya.domain.share.ShareChannel
-import maya.domain.usecase.DeleteNoteUseCase
-import maya.domain.usecase.GetNotesUseCase
-import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
-import maya.domain.usecase.ReconcileLocationUseCase
-import maya.domain.usecase.ReconcileRuntimeOptions
-import maya.domain.usecase.ResolveEmergencyPoiDetailsUseCase
-import maya.domain.usecase.ResolveGuidanceLocationUseCase
-import maya.domain.usecase.SaveNoteUseCase
-import maya.ui.emergency.EmergencyServicesAssistDeps
+import maya.ui.emergency.EmergencyRouteModeOptions
 import maya.ui.emergency.EmergencyServicesViewModel
 import maya.ui.guidance.EmergencyPoiDetailDialog
-import maya.ui.guidance.GuidanceInteractors
 import maya.ui.guidance.GuidanceScreen
 import maya.ui.guidance.GuidanceScreenCallbacks
 import maya.ui.guidance.GuidanceViewModel
-import maya.ui.guidance.HudShareDependencies
 import maya.ui.guidance.LocalShareSnapshotCapturer
 import maya.ui.guidance.dismissAboutSheet
 import maya.ui.guidance.dismissQuotaDialog
@@ -107,7 +58,6 @@ import maya.ui.guidance.onHudShareRepickContact
 import maya.ui.guidance.onPermissionPromptStarted
 import maya.ui.guidance.openAboutSheet
 import maya.ui.guidance.toggleExactCoordinates
-import maya.ui.notes.NotesInteractors
 import maya.ui.notes.NotesScreen
 import maya.ui.notes.NotesScreenCallbacks
 import maya.ui.notes.NotesViewModel
@@ -129,204 +79,36 @@ import maya.ui.theme.MayaTheme
  */
 class MainActivity : ComponentActivity() {
 
-    private val preferencesStore: TinkDataStorePreferencesStore by lazy {
-        TinkDataStorePreferencesStore(applicationContext)
-    }
-
-    private val cameraCaptureService: CameraCaptureService by lazy {
-        CameraCaptureService(applicationContext)
-    }
-
-    private val shareSnapshotCapturer: AndroidShareSnapshotCapturer by lazy {
-        AndroidShareSnapshotCapturer(
-            appContext = applicationContext,
-            cameraCaptureService = cameraCaptureService
-        )
-    }
-
-    private val shareIntentDispatcher: AndroidShareIntentDispatcher by lazy {
-        AndroidShareIntentDispatcher(appContext = applicationContext)
-    }
-
-    private val diagnosticsLogger: LogcatGuidanceDiagnosticsLogger by lazy {
-        LogcatGuidanceDiagnosticsLogger()
+    private val container: MayaAppContainer by lazy {
+        MayaAppContainer(applicationContext)
     }
 
     private val onboardingViewModel: OnboardingViewModel by lazy {
         ViewModelProvider(
             this,
-            object : ViewModelProvider.Factory {
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    if (modelClass.isAssignableFrom(OnboardingViewModel::class.java)) {
-                        return modelClass.cast(OnboardingViewModel(preferencesStore))
-                            ?: error("Failed to cast OnboardingViewModel")
-                    }
-                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
-                }
-            }
+            singleViewModelFactory { container.buildOnboardingViewModel() }
         )[OnboardingViewModel::class.java]
     }
 
     private val guidanceViewModel: GuidanceViewModel by lazy {
         ViewModelProvider(
             this,
-            object : ViewModelProvider.Factory {
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    if (modelClass.isAssignableFrom(GuidanceViewModel::class.java)) {
-                        val vm = buildGuidanceViewModel()
-                        return modelClass.cast(vm) ?: error("Failed to cast GuidanceViewModel")
-                    }
-                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
-                }
-            }
+            singleViewModelFactory { container.buildGuidanceViewModel() }
         )[GuidanceViewModel::class.java]
     }
 
     private val notesViewModel: NotesViewModel by lazy {
         ViewModelProvider(
             this,
-            object : ViewModelProvider.Factory {
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    if (modelClass.isAssignableFrom(NotesViewModel::class.java)) {
-                        val vm = buildNotesViewModel()
-                        return modelClass.cast(vm) ?: error("Failed to cast NotesViewModel")
-                    }
-                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
-                }
-            }
+            singleViewModelFactory { container.buildNotesViewModel() }
         )[NotesViewModel::class.java]
     }
 
     private val emergencyServicesViewModel: EmergencyServicesViewModel by lazy {
         ViewModelProvider(
             this,
-            object : ViewModelProvider.Factory {
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    if (modelClass.isAssignableFrom(EmergencyServicesViewModel::class.java)) {
-                        val vm = buildEmergencyServicesViewModel()
-                        return modelClass.cast(vm)
-                            ?: error("Failed to cast EmergencyServicesViewModel")
-                    }
-                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
-                }
-            }
+            singleViewModelFactory { container.buildEmergencyServicesViewModel() }
         )[EmergencyServicesViewModel::class.java]
-    }
-
-    private fun buildEmergencyServicesViewModel(): EmergencyServicesViewModel {
-        val networkProvider = AndroidNetworkConnectivityProvider(applicationContext)
-        val detailsEnricher = WebEmergencyPlaceDetailsEnricher(
-            networkConnectivityProvider = networkProvider,
-            diagnosticsLogger = diagnosticsLogger
-        )
-        return EmergencyServicesViewModel(
-            loadNearbyUseCase = LoadNearbyEmergencyServicesUseCase(
-                repository = EmergencyServicesRepositoryImpl(
-                    remoteDataSource = OverpassEmergencyServicesDataSource(
-                        diagnosticsLogger = diagnosticsLogger
-                    ),
-                    cacheStore = EncryptedEmergencyPoiCacheStore(applicationContext)
-                )
-            ),
-            deps = EmergencyServicesAssistDeps(
-                locationProvider = FusedLocationProvider(
-                    context = applicationContext,
-                    diagnosticsLogger = diagnosticsLogger
-                ),
-                networkTransitionObserver = AndroidNetworkTransitionObserver(
-                    context = applicationContext
-                ),
-                placeDetailsEnricher = detailsEnricher,
-                resolvePoiDetailsUseCase = ResolveEmergencyPoiDetailsUseCase(
-                    secondaryLookupPort = detailsEnricher
-                ),
-                routeRepository = OsrmEmergencyRouteRepository(
-                    networkConnectivityProvider = networkProvider,
-                    diagnosticsLogger = diagnosticsLogger
-                )
-            )
-        )
-    }
-
-    private fun buildNotesViewModel(): NotesViewModel {
-        val cryptoProvider = TinkNotesCryptoProvider(applicationContext)
-        val notesRepo = NotesRepositoryImpl(
-            localDataSource = EncryptedNotesLocalDataSource(
-                context = applicationContext,
-                aeadCipher = cryptoProvider.aeadCipher
-            )
-        )
-        val mediaRepo = MediaRepositoryImpl(
-            localDataSource = EncryptedMediaLocalDataSource(
-                context = applicationContext,
-                streamingCipher = cryptoProvider.streamingCipher
-            )
-        )
-        return NotesViewModel(
-            consentGrantedFlow = preferencesStore.consentGrantedFlow,
-            interactors = NotesInteractors(
-                getNotesUseCase = GetNotesUseCase(notesRepo),
-                saveNoteUseCase = SaveNoteUseCase(notesRepo),
-                deleteNoteUseCase = DeleteNoteUseCase(notesRepo, mediaRepo),
-                mediaRepository = mediaRepo
-            )
-        )
-    }
-
-    private fun buildGuidanceViewModel(): GuidanceViewModel {
-        val locationProvider = FusedLocationProvider(
-            context = applicationContext,
-            diagnosticsLogger = diagnosticsLogger
-        )
-        val cellularProvider = AndroidCellularTelemetryProvider(applicationContext)
-        val networkProvider = AndroidNetworkConnectivityProvider(applicationContext)
-        val reconcileRepository = SpatialReconciliationRepositoryImpl(
-            apiService = SpatialEdgeApiService(),
-            endpointConfigProvider = {
-                SpatialEdgeEndpointConfig(
-                    baseUrl = BuildConfig.MAYA_EDGE_BASE_URL,
-                    consentGranted = preferencesStore.consentGrantedFlow.first(),
-                    installId = preferencesStore.getOrCreateInstallId(),
-                    geminiApiKey = preferencesStore.geminiApiKeyFlow.first(),
-                    what3wordsApiKey = preferencesStore.what3wordsApiKeyFlow.first()
-                )
-            },
-            ioDispatcher = Dispatchers.IO,
-            warmUpBaseUrlProvider = { BuildConfig.MAYA_EDGE_BASE_URL }
-        )
-        val what3WordsResolver = HttpWhat3WordsResolver(diagnosticsLogger = diagnosticsLogger)
-        val resolveUseCase = ResolveGuidanceLocationUseCase(
-            locationProvider = locationProvider,
-            cellularProvider = cellularProvider,
-            edgeClient = maya.domain.edge.LocalGpsAnchoredEdgeClient(),
-            diagnosticsLogger = diagnosticsLogger
-        )
-        val reconcileUseCase = ReconcileLocationUseCase(
-            repository = reconcileRepository,
-            locationProvider = locationProvider,
-            cellularProvider = cellularProvider,
-            networkProvider = networkProvider,
-            options = ReconcileRuntimeOptions(
-                what3WordsResolver = what3WordsResolver,
-                diagnosticsLogger = diagnosticsLogger
-            )
-        )
-        val hudShareDeps = HudShareDependencies(
-            buildPayloadUseCase = BuildLocationSharePayloadUseCase(locationProvider = locationProvider),
-            captureBundleUseCase = CaptureHighPassShareBundleUseCase(snapshotCapturer = shareSnapshotCapturer),
-            intentDispatcher = shareIntentDispatcher
-        )
-        return GuidanceViewModel(
-            preferencesStore = preferencesStore,
-            cameraCaptureGateway = CameraXSpatialCaptureGateway(cameraCaptureService),
-            interactors = GuidanceInteractors(
-                resolveLocationUseCase = resolveUseCase,
-                reconcileLocationUseCase = reconcileUseCase,
-                hudShare = hudShareDeps
-            ),
-            compassSensorProvider = AndroidCompassSensorProvider(applicationContext),
-            networkConnectivityProvider = networkProvider
-        )
     }
 
     private var wasBackgrounded: Boolean = false
@@ -350,12 +132,14 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
-        ColdStartCacheSweeper(applicationContext.cacheDir).sweepColdStartCache()
-        shareSnapshotCapturer.attachHost(activity = this, lifecycleOwner = this)
-        shareIntentDispatcher.attachActivity(this)
+        container.tempCacheSweeper.sweepColdStartCache()
+        container.shareSnapshotCapturer.attachHost(activity = this, lifecycleOwner = this)
+        container.shareIntentDispatcher.attachActivity(this)
 
         setContent {
-            CompositionLocalProvider(LocalShareSnapshotCapturer provides shareSnapshotCapturer) {
+            CompositionLocalProvider(
+                LocalShareSnapshotCapturer provides container.shareSnapshotCapturer
+            ) {
                 MayaTheme {
                     MayaAppRoot(
                         activity = this@MainActivity,
@@ -365,7 +149,7 @@ class MainActivity : ComponentActivity() {
                             notes = notesViewModel,
                             emergency = emergencyServicesViewModel
                         ),
-                        cameraCaptureService = cameraCaptureService
+                        cameraCaptureService = container.cameraCapturePort
                     )
                 }
             }
@@ -373,8 +157,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        shareSnapshotCapturer.detachHost(activity = this, lifecycleOwner = this)
-        shareIntentDispatcher.detachActivity(this)
+        container.shareSnapshotCapturer.detachHost(activity = this, lifecycleOwner = this)
+        container.shareIntentDispatcher.detachActivity(this)
         super.onDestroy()
     }
 }
@@ -397,7 +181,7 @@ private data class MainActivityViewModels(
 private fun MayaAppRoot(
     activity: ComponentActivity,
     viewModels: MainActivityViewModels,
-    cameraCaptureService: CameraCaptureService
+    cameraCaptureService: CameraCapturePort
 ) {
     val onboardingState by viewModels.onboarding.uiState.collectAsState()
 
@@ -508,7 +292,7 @@ private fun StorageErrorDialog(
 private fun ConsentedGuidanceHost(
     activity: ComponentActivity,
     viewModels: MainActivityViewModels,
-    cameraCaptureService: CameraCaptureService
+    cameraCaptureService: CameraCapturePort
 ) {
     val onboardingState by viewModels.onboarding.uiState.collectAsState()
     val guidanceState by viewModels.guidance.uiState.collectAsState()
@@ -547,7 +331,7 @@ private fun ConsentedGuidanceHost(
         guidanceState.contactPickerRequestNonce,
         viewModels.guidance
     )
-    LocalNotesModalHost.SyncSpatialContext(guidanceState = guidanceState, notesViewModel = viewModels.notes)
+    LocalNotesModalHost.SyncSpatialContext(guidanceState, viewModels.notes, viewModels.emergency)
 
     val openers = GuidanceOverlayOpeners.create(
         consentGranted = guidanceState.consentGranted,
@@ -572,7 +356,8 @@ private object LocalNotesModalHost {
     @Composable
     fun SyncSpatialContext(
         guidanceState: maya.ui.guidance.GuidanceUiState,
-        notesViewModel: NotesViewModel
+        notesViewModel: NotesViewModel,
+        emergencyViewModel: EmergencyServicesViewModel
     ) {
         val stamp = remember(
             guidanceState.matchedLandmarkName,
@@ -595,6 +380,11 @@ private object LocalNotesModalHost {
         LaunchedEffect(stamp, geoRef) {
             notesViewModel.onSpatialContextUpdated(stamp, geoRef)
         }
+        LaunchedEffect(guidanceState.consentGranted, geoRef) {
+            if (guidanceState.consentGranted && geoRef != null) {
+                emergencyViewModel.preCacheForLocation(geoRef.latitude, geoRef.longitude)
+            }
+        }
     }
 
     @Composable
@@ -612,7 +402,11 @@ private object LocalNotesModalHost {
                 val loc = guidanceState.resolvedLocation
                 viewModels.emergency.onShowRouteToPlace(place, loc?.latitude, loc?.longitude)
             },
-            onDialerUnavailable = viewModels.emergency::onDialerUnavailable
+            onDialerUnavailable = viewModels.emergency::onDialerUnavailable,
+            routeModeOptions = EmergencyRouteModeOptions(
+                selectedTravelMode = emergencyState.selectedTravelMode,
+                onSelectTravelMode = viewModels.emergency::onSelectTravelMode
+            )
         )
         if (!isNotesVisible) return
         val notesState by viewModels.notes.uiState.collectAsState()
@@ -765,94 +559,3 @@ private fun buildGuidanceCallbacks(
         onEmergencyPlaceTapped = openers.onEmergencyPlaceTapped
     )
 }
-
-private data class PermissionSyncConfig(
-    val onboardingStep: OnboardingStep,
-    val isByokDialogOpen: Boolean,
-    val hasPromptedOnLaunch: Boolean,
-    val isPromptInFlight: Boolean,
-    val isPermanentlyDenied: Boolean
-)
-
-private data class PermissionSyncActions(
-    val onMarkPrompted: () -> Unit,
-    val onLaunchRequest: (Boolean, Boolean) -> Unit,
-    val onPermissionsAlreadyResolved: () -> Unit
-)
-
-@Composable
-private fun SyncGuidancePermissionsEffect(
-    activity: ComponentActivity,
-    config: PermissionSyncConfig,
-    actions: PermissionSyncActions,
-    guidanceViewModel: GuidanceViewModel
-) {
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    LaunchedEffect(config.onboardingStep, config.isByokDialogOpen) {
-        if (config.isByokDialogOpen) return@LaunchedEffect
-        val cameraGranted = isPermissionGranted(activity, Manifest.permission.CAMERA)
-        val locationGranted = hasAnyLocationPermission(activity)
-        if (cameraGranted && locationGranted) {
-            guidanceViewModel.onPermissionsUpdated(
-                hasCameraPermission = true,
-                hasLocationPermission = true,
-                isPermanentlyDenied = false
-            )
-            actions.onPermissionsAlreadyResolved()
-        } else if (!config.hasPromptedOnLaunch) {
-            actions.onMarkPrompted()
-            actions.onLaunchRequest(cameraGranted, locationGranted)
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, config.isByokDialogOpen, config.isPromptInFlight) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && !config.isByokDialogOpen && !config.isPromptInFlight) {
-                val cameraGranted = isPermissionGranted(activity, Manifest.permission.CAMERA)
-                val locationGranted = hasAnyLocationPermission(activity)
-                val allGranted = cameraGranted && locationGranted
-                if (allGranted || config.hasPromptedOnLaunch) {
-                    guidanceViewModel.onPermissionsUpdated(
-                        hasCameraPermission = cameraGranted,
-                        hasLocationPermission = locationGranted,
-                        isPermanentlyDenied = config.isPermanentlyDenied && !allGranted
-                    )
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-}
-
-private fun reportPermissionResult(
-    activity: ComponentActivity,
-    results: Map<String, Boolean>,
-    guidanceViewModel: GuidanceViewModel
-) {
-    val cameraGranted = results[Manifest.permission.CAMERA] == true ||
-        isPermissionGranted(activity, Manifest.permission.CAMERA)
-    val locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-        results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
-        hasAnyLocationPermission(activity)
-    val cameraPermDenied = !cameraGranted &&
-        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
-    val locationPermDenied = !locationGranted &&
-        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_FINE_LOCATION) &&
-        !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_COARSE_LOCATION)
-    guidanceViewModel.onPermissionsUpdated(cameraGranted, locationGranted, cameraPermDenied || locationPermDenied)
-}
-
-private fun hasAnyLocationPermission(activity: ComponentActivity): Boolean =
-    isPermissionGranted(activity, Manifest.permission.ACCESS_FINE_LOCATION) ||
-        isPermissionGranted(activity, Manifest.permission.ACCESS_COARSE_LOCATION)
-
-private fun isPermissionGranted(activity: ComponentActivity, permission: String): Boolean =
-    ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
-
-private val REQUIRED_PERMISSIONS = arrayOf(
-    Manifest.permission.CAMERA,
-    Manifest.permission.ACCESS_FINE_LOCATION,
-    Manifest.permission.ACCESS_COARSE_LOCATION
-)

@@ -109,73 +109,56 @@ class PlayServicesLocationClientGateway(
     private suspend fun awaitCurrentLocationTask(
         priority: Int,
         tokenSource: CancellationTokenSource
-    ): GuidanceResult<GpsFix> = suspendCancellableCoroutine { continuation ->
-        continuation.invokeOnCancellation { tokenSource.cancel() }
+    ): GuidanceResult<GpsFix> {
         if (!hasFineLocationPermission() && !hasCoarseLocationPermission()) {
-            if (continuation.isActive) {
-                continuation.resume(
-                    GuidanceResult.Failure(
-                        GuidanceError.PermissionDenied(setOf(Manifest.permission.ACCESS_FINE_LOCATION))
-                    )
-                )
-            }
-            return@suspendCancellableCoroutine
+            return permissionDeniedFailure()
         }
-        try {
-            fusedClient
-                .getCurrentLocation(priority, tokenSource.token)
-                .addOnSuccessListener { location ->
-                    if (!continuation.isActive) return@addOnSuccessListener
-                    val mapped = location?.let { GuidanceResult.Success(it.toDomainFix()) }
-                        ?: GuidanceResult.Failure(GuidanceError.GpsUnavailable("Location provider returned null"))
-                    continuation.resume(mapped)
-                }
-                .addOnFailureListener { error ->
-                    if (!continuation.isActive) return@addOnFailureListener
-                    continuation.resume(
-                        GuidanceResult.Failure(
-                            GuidanceError.GpsUnavailable(error.message ?: "Location request failed")
-                        )
-                    )
-                }
-                .addOnCanceledListener {
-                    if (continuation.isActive) {
-                        continuation.resume(GuidanceResult.Failure(GuidanceError.GpsTimeout))
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { tokenSource.cancel() }
+            val resumeResult: (GuidanceResult<GpsFix>) -> Unit = { result ->
+                if (continuation.isActive) continuation.resume(result)
+            }
+            try {
+                fusedClient.getCurrentLocation(priority, tokenSource.token)
+                    .addOnSuccessListener { location -> resumeResult(mapLocationResult(location)) }
+                    .addOnFailureListener { error ->
+                        val msg = error.message ?: "Location request failed"
+                        resumeResult(GuidanceResult.Failure(GuidanceError.GpsUnavailable(msg)))
                     }
-                }
-        } catch (_: SecurityException) {
-            if (continuation.isActive) {
-                continuation.resume(
-                    GuidanceResult.Failure(
-                        GuidanceError.PermissionDenied(setOf(Manifest.permission.ACCESS_FINE_LOCATION))
-                    )
-                )
+                    .addOnCanceledListener {
+                        resumeResult(GuidanceResult.Failure(GuidanceError.GpsTimeout))
+                    }
+            } catch (_: SecurityException) {
+                resumeResult(permissionDeniedFailure())
             }
         }
     }
 
-    private suspend fun awaitLastLocationTask(): GpsFix? = suspendCancellableCoroutine { continuation ->
-        if (!hasFineLocationPermission() && !hasCoarseLocationPermission()) {
-            if (continuation.isActive) continuation.resume(null)
-            return@suspendCancellableCoroutine
-        }
-        try {
-            fusedClient.lastLocation
-                .addOnSuccessListener { location ->
-                    if (continuation.isActive) {
-                        continuation.resume(location?.toDomainFix())
-                    }
-                }
-                .addOnFailureListener {
-                    if (continuation.isActive) continuation.resume(null)
-                }
-                .addOnCanceledListener {
-                    if (continuation.isActive) continuation.resume(null)
-                }
-        } catch (_: SecurityException) {
-            if (continuation.isActive) continuation.resume(null)
+    private suspend fun awaitLastLocationTask(): GpsFix? {
+        if (!hasFineLocationPermission() && !hasCoarseLocationPermission()) return null
+        return suspendCancellableCoroutine { continuation ->
+            val resumeFix: (GpsFix?) -> Unit = { fix ->
+                if (continuation.isActive) continuation.resume(fix)
+            }
+            try {
+                fusedClient.lastLocation
+                    .addOnSuccessListener { location -> resumeFix(location?.toDomainFix()) }
+                    .addOnFailureListener { resumeFix(null) }
+                    .addOnCanceledListener { resumeFix(null) }
+            } catch (_: SecurityException) {
+                resumeFix(null)
+            }
         }
     }
+
+    private fun permissionDeniedFailure(): GuidanceResult<GpsFix> =
+        GuidanceResult.Failure(
+            GuidanceError.PermissionDenied(setOf(Manifest.permission.ACCESS_FINE_LOCATION))
+        )
+
+    private fun mapLocationResult(location: Location?): GuidanceResult<GpsFix> =
+        location?.let { GuidanceResult.Success(it.toDomainFix()) }
+            ?: GuidanceResult.Failure(GuidanceError.GpsUnavailable("Location provider returned null"))
 
     private fun Location.toDomainFix(): GpsFix {
         val elapsedNanosDelta = (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos).coerceAtLeast(0L)

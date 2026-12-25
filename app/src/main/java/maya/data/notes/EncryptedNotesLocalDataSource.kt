@@ -10,6 +10,17 @@ import maya.domain.notes.NoteEntry
 import maya.domain.notes.NotesLoadResult
 
 /**
+ * Local storage abstraction for encrypted [NoteEntry] persistence, decoupling [NotesRepositoryImpl]
+ * from concrete filesystem/Tink implementation details.
+ */
+interface NotesLocalDataSource {
+    fun saveNote(note: NoteEntry)
+    fun loadAllNotes(): NotesLoadResult
+    fun loadNoteById(noteId: String): NoteEntry?
+    fun deleteNote(noteId: String): Boolean
+}
+
+/**
  * On-device Tink AEAD (`AES256_GCM`) object/document store persisting each [NoteEntry] under
  * `filesDir/encrypted_notes/<noteId>.enc` without SQLite/Room or plaintext disk writes.
  *
@@ -20,7 +31,7 @@ import maya.domain.notes.NotesLoadResult
 class EncryptedNotesLocalDataSource(
     private val notesDir: File,
     private val aeadCipher: NotesAeadCipher
-) {
+) : NotesLocalDataSource {
     constructor(
         context: Context,
         aeadCipher: NotesAeadCipher = TinkNotesCryptoProvider(context.applicationContext).aeadCipher
@@ -29,35 +40,35 @@ class EncryptedNotesLocalDataSource(
         aeadCipher = aeadCipher
     )
 
-    fun saveNote(note: NoteEntry) {
-        val safeId = sanitizeId(note.id)
+    override fun saveNote(note: NoteEntry) {
+        val safeId = EncryptedFileStoreSupport.sanitizeId(note.id, KIND_LABEL)
         notesDir.mkdirs()
         val encodedBytes = NoteEntryJsonCodec.encode(note).toByteArray(Charsets.UTF_8)
         val ciphertext = aeadCipher.encrypt(encodedBytes, safeId.toByteArray(Charsets.UTF_8))
-        val targetFile = File(notesDir, "$safeId$ENC_EXTENSION")
+        val targetFile = EncryptedFileStoreSupport.targetEncFile(notesDir, safeId)
         FileOutputStream(targetFile).use { out ->
             out.write(ciphertext)
             out.fd.sync()
         }
     }
 
-    fun loadAllNotes(): NotesLoadResult {
+    override fun loadAllNotes(): NotesLoadResult {
         if (!notesDir.isDirectory) {
             return NotesLoadResult(notes = emptyList(), quarantinedCount = 0)
         }
         val encryptedFiles = notesDir.listFiles { file ->
-            file.isFile && file.name.endsWith(ENC_EXTENSION)
+            file.isFile && file.name.endsWith(EncryptedFileStoreSupport.ENC_EXTENSION)
         } ?: emptyArray()
 
         val loaded = mutableListOf<NoteEntry>()
         var quarantinedCount = 0
         for (file in encryptedFiles) {
-            val noteId = file.name.removeSuffix(ENC_EXTENSION)
+            val noteId = file.name.removeSuffix(EncryptedFileStoreSupport.ENC_EXTENSION)
             val decoded = readAndDecryptFile(file, noteId)
             if (decoded != null) {
                 loaded += decoded
             } else {
-                quarantineFile(file)
+                EncryptedFileStoreSupport.quarantineFile(notesDir, file)
                 quarantinedCount++
             }
         }
@@ -67,34 +78,21 @@ class EncryptedNotesLocalDataSource(
         )
     }
 
-    fun loadNoteById(noteId: String): NoteEntry? {
-        val safeId = runCatchingOrNull { sanitizeId(noteId) }
-        val targetFile = safeId?.let { File(notesDir, "$it$ENC_EXTENSION") }?.takeIf { it.isFile }
-        val decoded = if (safeId != null && targetFile != null) {
+    override fun loadNoteById(noteId: String): NoteEntry? {
+        val safeId = EncryptedFileStoreSupport.sanitizeIdOrNull(noteId, KIND_LABEL)
+        val targetFile = safeId?.let { EncryptedFileStoreSupport.targetEncFile(notesDir, it) }
+            ?.takeIf { it.isFile }
+        return if (safeId != null && targetFile != null) {
             readAndDecryptFile(targetFile, safeId).also { entry ->
-                if (entry == null) quarantineFile(targetFile)
+                if (entry == null) EncryptedFileStoreSupport.quarantineFile(notesDir, targetFile)
             }
         } else {
             null
         }
-        return decoded
     }
 
-    private inline fun <T> runCatchingOrNull(block: () -> T): T? = try {
-        block()
-    } catch (_: IllegalArgumentException) {
-        null
-    }
-
-    fun deleteNote(noteId: String): Boolean {
-        val safeId = try {
-            sanitizeId(noteId)
-        } catch (_: IllegalArgumentException) {
-            return false
-        }
-        val targetFile = File(notesDir, "$safeId$ENC_EXTENSION")
-        return targetFile.isFile && targetFile.delete()
-    }
+    override fun deleteNote(noteId: String): Boolean =
+        EncryptedFileStoreSupport.deleteEncFile(notesDir, noteId, KIND_LABEL)
 
     private fun readAndDecryptFile(file: File, noteId: String): NoteEntry? = try {
         val ciphertext = FileInputStream(file).use { it.readBytes() }
@@ -108,26 +106,8 @@ class EncryptedNotesLocalDataSource(
         null
     }
 
-    private fun quarantineFile(file: File) {
-        val quarantineDir = File(notesDir, QUARANTINE_DIR_NAME).apply { mkdirs() }
-        val quarantined = File(quarantineDir, "${file.name}.corrupt")
-        if (!file.renameTo(quarantined)) {
-            file.delete()
-        }
-    }
-
-    private fun sanitizeId(rawId: String): String {
-        val trimmed = rawId.trim()
-        require(SAFE_ID_REGEX.matches(trimmed)) {
-            "Invalid note identifier format"
-        }
-        return trimmed
-    }
-
     internal companion object {
         const val NOTES_DIR_NAME = "encrypted_notes"
-        private const val QUARANTINE_DIR_NAME = "quarantine"
-        private const val ENC_EXTENSION = ".enc"
-        private val SAFE_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,128}$")
+        private const val KIND_LABEL = "note"
     }
 }

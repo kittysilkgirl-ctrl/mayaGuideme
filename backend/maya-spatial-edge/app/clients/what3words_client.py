@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.clients.http_pool import use_async_http_client
 from app.schemas import What3WordsErrorReasonLiteral
 
 logger = logging.getLogger("maya_spatial_edge.what3words")
@@ -78,19 +79,12 @@ class What3WordsClient:
         headers: dict[str, str],
     ) -> httpx.Response:
         timeout = httpx.Timeout(self._timeout_seconds)
-        if self._external_client is not None:
-            return await self._external_client.get(
-                self._endpoint_url,
-                params=params,
-                headers=headers,
-                timeout=timeout,
-            )
-
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with use_async_http_client(self._external_client, timeout) as client:
             return await client.get(
                 self._endpoint_url,
                 params=params,
                 headers=headers,
+                timeout=timeout,
             )
 
     @staticmethod

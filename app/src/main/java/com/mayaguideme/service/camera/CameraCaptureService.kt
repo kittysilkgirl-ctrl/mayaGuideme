@@ -25,23 +25,38 @@ data class RawCaptureFrame(
     val captureEpochMs: Long
 )
 
+/**
+ * Abstraction over CameraX frame capture and preview binding, enabling Dependency Inversion
+ * across gateways, share snapshot capturers, Compose overlays, and unit tests.
+ */
+interface CameraCapturePort {
+    val imageCapture: ImageCapture
+
+    suspend fun captureRawFrame(): RawCaptureFrame
+
+    suspend fun captureOneShotFrame(
+        lifecycleOwner: LifecycleOwner,
+        cameraSelector: CameraSelector
+    ): RawCaptureFrame
+}
+
 class CameraCaptureService(
     private val context: Context,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main
-) {
-    val imageCapture: ImageCapture = ImageCapture.Builder()
+) : CameraCapturePort {
+    override val imageCapture: ImageCapture = ImageCapture.Builder()
         .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
         .setFlashMode(ImageCapture.FLASH_MODE_OFF)
         .build()
 
-    suspend fun captureRawFrame(): RawCaptureFrame = takePictureFrom(imageCapture)
+    override suspend fun captureRawFrame(): RawCaptureFrame = takePictureFrom(imageCapture)
 
     /**
      * Binds [cameraSelector] (e.g. [CameraSelector.DEFAULT_FRONT_CAMERA]) for a single upright
      * frame capture, cleanly unbinding any active rear use cases first and unbinding in `finally`
      * afterwards so CameraX sessions never collide or leak (`maya-send-me.yaml` Scenarios 1, 2, 5).
      */
-    suspend fun captureOneShotFrame(
+    override suspend fun captureOneShotFrame(
         lifecycleOwner: LifecycleOwner,
         cameraSelector: CameraSelector
     ): RawCaptureFrame {
@@ -74,70 +89,64 @@ class CameraCaptureService(
     private suspend fun awaitCameraProvider(): ProcessCameraProvider =
         suspendCancellableCoroutine { continuation ->
             val future = ProcessCameraProvider.getInstance(context)
-            val mainExecutor = ContextCompat.getMainExecutor(context)
             future.addListener(
-                {
-                    try {
-                        val provider = future.get()
-                        if (continuation.isActive) {
-                            continuation.resume(provider)
-                        }
-                    } catch (e: ExecutionException) {
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(e.cause ?: e)
-                        }
-                    } catch (e: InterruptedException) {
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(e)
-                        }
-                    }
-                },
-                mainExecutor
+                { resolveCameraProviderFuture(future, continuation) },
+                ContextCompat.getMainExecutor(context)
             )
         }
 
+    private fun resolveCameraProviderFuture(
+        future: com.google.common.util.concurrent.ListenableFuture<ProcessCameraProvider>,
+        continuation: kotlinx.coroutines.CancellableContinuation<ProcessCameraProvider>
+    ) {
+        try {
+            val provider = future.get()
+            if (continuation.isActive) continuation.resume(provider)
+        } catch (e: ExecutionException) {
+            if (continuation.isActive) continuation.resumeWithException(e.cause ?: e)
+        } catch (e: InterruptedException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        }
+    }
+
     private suspend fun takePictureFrom(targetCapture: ImageCapture): RawCaptureFrame =
         suspendCancellableCoroutine { continuation ->
-            val mainExecutor = ContextCompat.getMainExecutor(context)
-
             targetCapture.takePicture(
-                mainExecutor,
+                ContextCompat.getMainExecutor(context),
                 object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
-                        val captureEpochMs = System.currentTimeMillis()
-                        try {
-                            val uprightBitmap = image.toUprightBitmap()
-                            if (continuation.isActive) {
-                                continuation.resume(
-                                    RawCaptureFrame(
-                                        bitmap = uprightBitmap,
-                                        captureEpochMs = captureEpochMs
-                                    )
-                                )
-                            } else {
-                                uprightBitmap.recycle()
-                            }
-                        } catch (e: IllegalArgumentException) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(e)
-                            }
-                        } catch (e: IllegalStateException) {
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(e)
-                            }
-                        } finally {
-                            image.close()
-                        }
+                        handleCapturedImageProxy(image, continuation)
                     }
 
                     override fun onError(exception: ImageCaptureException) {
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(exception)
-                        }
+                        if (continuation.isActive) continuation.resumeWithException(exception)
                     }
                 }
             )
         }
+
+    private fun handleCapturedImageProxy(
+        image: ImageProxy,
+        continuation: kotlinx.coroutines.CancellableContinuation<RawCaptureFrame>
+    ) {
+        val captureEpochMs = System.currentTimeMillis()
+        try {
+            val uprightBitmap = image.toUprightBitmap()
+            if (continuation.isActive) {
+                continuation.resume(
+                    RawCaptureFrame(bitmap = uprightBitmap, captureEpochMs = captureEpochMs)
+                )
+            } else {
+                uprightBitmap.recycle()
+            }
+        } catch (e: IllegalArgumentException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        } catch (e: IllegalStateException) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        } finally {
+            image.close()
+        }
+    }
 
     private fun ImageProxy.toUprightBitmap(): Bitmap {
         val rawBitmap = this.toBitmap()

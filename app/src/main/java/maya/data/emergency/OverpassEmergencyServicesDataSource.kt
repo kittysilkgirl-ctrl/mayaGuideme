@@ -3,12 +3,14 @@ package maya.data.emergency
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import maya.domain.emergency.EmergencyDelayProvider
@@ -16,9 +18,12 @@ import maya.domain.emergency.EmergencyFetchOutcome
 import maya.domain.emergency.EmergencyLookupFailure
 import maya.domain.emergency.EmergencyServicesRemoteDataSource
 import maya.domain.emergency.NearbyEmergencyServices
+import maya.domain.emergency.SpatialCellKey
 import maya.domain.logging.GuidanceDiagnosticsLogger
 import maya.domain.logging.NoOpGuidanceDiagnosticsLogger
 import maya.domain.time.QuotaClock
+import maya.data.network.HttpClientFactory
+import maya.data.network.HttpClientTimeouts
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
@@ -32,21 +37,20 @@ import okhttp3.Response
 data class OverpassDataSourceConfig(
     val endpoints: List<String> = OverpassEmergencyServicesDataSource.DEFAULT_MIRRORS,
     val backoffMs: Long = OverpassEmergencyServicesDataSource.DEFAULT_BACKOFF_MS,
+    val maxBackoffMs: Long = OverpassEmergencyServicesDataSource.MAX_BACKOFF_MS,
     val totalBudgetMs: Long = OverpassEmergencyServicesDataSource.TOTAL_BUDGET_MS,
     val perMirrorTimeoutMs: Long = OverpassEmergencyServicesDataSource.PER_MIRROR_TIMEOUT_MS
 )
 
 /**
- * Resilient HTTPS OpenStreetMap Overpass [EmergencyServicesRemoteDataSource] (`DEC-013` / Spec
- * `DEC-007`) featuring:
- * - Ordered mirror failover (`overpass-api.de -> overpass.kumi.systems -> maps.mail.ru`)
- * - Bounded retry backoff (`400 ms`) via injectable [EmergencyDelayProvider]
- * - Hard total wall-clock budget cap (`18 s`) via injectable [QuotaClock]
+ * Resilient HTTPS OpenStreetMap Overpass [EmergencyServicesRemoteDataSource] (`DEC-013`, `DEC-015`):
  * - Explicit `User-Agent: MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)` header
- * - Full `nwr` (node/way/relation) + `out center tags;` queries (`10 km` initial -> `20 km`
- *   fallback if either Police or A&E returns zero results)
- * - Typed failure classification (`NetworkTimeout`, `HttpRateLimited`, `HttpServerError`,
- *   `ParseFailure`) with strict `CancellationException` propagation.
+ * - Bounded Overpass QL header `[out:json][timeout:15][maxsize:16777216]` with `out center;`
+ * - Logs HTTP status + JSON `remark` on every response and fails over on Overpass runtime remarks
+ * - Ordered mirror failover (`overpass-api.de -> overpass.kumi.systems -> maps.mail.ru`) with
+ *   bounded exponential backoff and hard total wall-clock budget cap
+ * - In-flight spatial-cell request deduplication preventing duplicate concurrent Overpass hits
+ * - `8,000 m` initial pre-cache radius expanding once to `20,000 m` if Police or A&E is absent.
  */
 class OverpassEmergencyServicesDataSource(
     private val callFactory: Call.Factory = defaultOkHttpClient(),
@@ -57,10 +61,60 @@ class OverpassEmergencyServicesDataSource(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : EmergencyServicesRemoteDataSource {
 
+    private val inflightMutex = Mutex()
+    private val inflightByCell = mutableMapOf<String, CompletableDeferred<EmergencyFetchOutcome>>()
+
     override suspend fun fetchNearby(
         latitude: Double,
         longitude: Double
     ): EmergencyFetchOutcome = withContext(ioDispatcher) {
+        val dedupeKey = SpatialCellKey.fromCoordinates(latitude, longitude).encoded
+        var isOwner = false
+        val deferred = inflightMutex.withLock {
+            val existing = inflightByCell[dedupeKey]
+            if (existing != null) {
+                existing
+            } else {
+                isOwner = true
+                CompletableDeferred<EmergencyFetchOutcome>().also { inflightByCell[dedupeKey] = it }
+            }
+        }
+        if (!isOwner) {
+            diagnosticsLogger.logStage("overpass_emergency_dedup", "cell=$dedupeKey")
+            deferred.await()
+        } else {
+            executeOwnedFetch(dedupeKey, deferred, latitude, longitude)
+        }
+    }
+
+    private suspend fun executeOwnedFetch(
+        dedupeKey: String,
+        deferred: CompletableDeferred<EmergencyFetchOutcome>,
+        latitude: Double,
+        longitude: Double
+    ): EmergencyFetchOutcome {
+        var completed = false
+        try {
+            val outcome = performFetchWithRadiusExpansion(latitude, longitude)
+            deferred.complete(outcome)
+            completed = true
+            return outcome
+        } finally {
+            if (!completed) {
+                deferred.cancel()
+            }
+            inflightMutex.withLock {
+                if (inflightByCell[dedupeKey] === deferred) {
+                    inflightByCell.remove(dedupeKey)
+                }
+            }
+        }
+    }
+
+    private suspend fun performFetchWithRadiusExpansion(
+        latitude: Double,
+        longitude: Double
+    ): EmergencyFetchOutcome {
         val startedAtMs = clock.nowEpochMs()
         val initialOutcome = queryAcrossMirrors(
             latitude = latitude,
@@ -72,7 +126,7 @@ class OverpassEmergencyServicesDataSource(
         val needsExpansion = initialServices != null &&
             (initialServices.policeStation == null || initialServices.accidentAndEmergency == null)
 
-        if (needsExpansion && remainingBudgetMs(startedAtMs) > 0L) {
+        return if (needsExpansion && remainingBudgetMs(startedAtMs) > 0L) {
             val expandedOutcome = queryAcrossMirrors(
                 latitude = latitude,
                 longitude = longitude,
@@ -139,8 +193,10 @@ class OverpassEmergencyServicesDataSource(
 
     private suspend fun applyBackoffIfAllowed(currentIndex: Int, startedAtMs: Long) {
         val hasNextMirror = currentIndex < config.endpoints.lastIndex
-        if (hasNextMirror && config.backoffMs > 0L && remainingBudgetMs(startedAtMs) > config.backoffMs) {
-            delayProvider.delayMillis(config.backoffMs)
+        val shift = currentIndex.coerceAtMost(MAX_BACKOFF_SHIFT)
+        val backoffDelay = minOf(config.backoffMs * (1L shl shift), config.maxBackoffMs)
+        if (hasNextMirror && backoffDelay > 0L && remainingBudgetMs(startedAtMs) > backoffDelay) {
+            delayProvider.delayMillis(backoffDelay)
         }
     }
 
@@ -158,12 +214,22 @@ class OverpassEmergencyServicesDataSource(
         } ?: HttpAttemptResult.Failed(EmergencyLookupFailure.NetworkTimeout(params.endpoint))
 
         return when (httpAttempt) {
-            is HttpAttemptResult.Body -> OverpassEmergencyServicesParser.parseStrict(
-                rawJson = httpAttempt.rawJson,
-                originLat = params.originLat,
-                originLon = params.originLon,
-                searchRadiusMeters = params.radiusMeters
-            )
+            is HttpAttemptResult.Body -> {
+                val remark = OverpassEmergencyServicesParser.extractRemark(httpAttempt.rawJson)
+                if (remark != null) {
+                    diagnosticsLogger.logStage(
+                        "overpass_emergency_remark",
+                        "status=${httpAttempt.httpStatus};remark=${remark.take(MAX_REMARK_LOG_CHARS)}"
+                    )
+                }
+                OverpassEmergencyServicesParser.parseStrict(
+                    rawJson = httpAttempt.rawJson,
+                    originLat = params.originLat,
+                    originLon = params.originLon,
+                    searchRadiusMeters = params.radiusMeters,
+                    endpoint = params.endpoint
+                )
+            }
             is HttpAttemptResult.Failed -> EmergencyFetchOutcome.Failure(httpAttempt.failure)
         }
     }
@@ -215,20 +281,15 @@ class OverpassEmergencyServicesDataSource(
     private fun readMirrorResponse(endpoint: String, response: Response): HttpAttemptResult =
         try {
             response.use { res ->
+                diagnosticsLogger.logStage("overpass_emergency_http", "status=${res.code}")
                 when {
-                    res.isSuccessful -> HttpAttemptResult.Body(res.body.string())
-                    res.code == HTTP_TOO_MANY_REQUESTS -> {
-                        diagnosticsLogger.logStage("overpass_emergency_http", "code=${res.code}")
-                        HttpAttemptResult.Failed(
-                            EmergencyLookupFailure.HttpRateLimited(res.code, endpoint)
-                        )
-                    }
-                    else -> {
-                        diagnosticsLogger.logStage("overpass_emergency_http", "code=${res.code}")
-                        HttpAttemptResult.Failed(
-                            EmergencyLookupFailure.HttpServerError(res.code, endpoint)
-                        )
-                    }
+                    res.isSuccessful -> HttpAttemptResult.Body(res.code, res.body.string())
+                    res.code == HTTP_TOO_MANY_REQUESTS -> HttpAttemptResult.Failed(
+                        EmergencyLookupFailure.HttpRateLimited(res.code, endpoint)
+                    )
+                    else -> HttpAttemptResult.Failed(
+                        EmergencyLookupFailure.HttpServerError(res.code, endpoint)
+                    )
                 }
             }
         } catch (timeout: SocketTimeoutException) {
@@ -255,23 +316,27 @@ class OverpassEmergencyServicesDataSource(
         config.totalBudgetMs - (clock.nowEpochMs() - startedAtMs).coerceAtLeast(0L)
 
     private sealed interface HttpAttemptResult {
-        data class Body(val rawJson: String) : HttpAttemptResult
+        data class Body(val httpStatus: Int, val rawJson: String) : HttpAttemptResult
         data class Failed(val failure: EmergencyLookupFailure) : HttpAttemptResult
     }
 
     companion object {
-        const val INITIAL_RADIUS_METERS = 10_000
+        const val INITIAL_RADIUS_METERS = 8_000
         const val EXPANDED_RADIUS_METERS = 20_000
         const val DEFAULT_BACKOFF_MS = 400L
-        const val TOTAL_BUDGET_MS = 18_000L
-        const val PER_MIRROR_TIMEOUT_MS = 7_000L
+        const val MAX_BACKOFF_MS = 2_000L
+        const val TOTAL_BUDGET_MS = 45_000L
+        const val PER_MIRROR_TIMEOUT_MS = 16_000L
         const val CONNECT_TIMEOUT_SECONDS = 5L
-        const val READ_TIMEOUT_SECONDS = 6L
-        const val CALL_TIMEOUT_SECONDS = 7L
+        const val READ_TIMEOUT_SECONDS = 16L
+        const val CALL_TIMEOUT_SECONDS = 18L
+        const val OVERPASS_QUERY_TIMEOUT_SECONDS = 15
+        const val OVERPASS_MAXSIZE_BYTES = 16_777_216
         const val USER_AGENT_VALUE = "MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)"
 
-        private const val OVERPASS_QUERY_TIMEOUT_SECONDS = 6
         private const val HTTP_TOO_MANY_REQUESTS = 429
+        private const val MAX_BACKOFF_SHIFT = 4
+        private const val MAX_REMARK_LOG_CHARS = 180
         private const val FORM_FIELD_DATA = "data"
         private const val HEADER_USER_AGENT = "User-Agent"
 
@@ -288,20 +353,26 @@ class OverpassEmergencyServicesDataSource(
         ): String {
             val latStr = String.format(Locale.US, "%.6f", latitude)
             val lonStr = String.format(Locale.US, "%.6f", longitude)
-            return "[out:json][timeout:$OVERPASS_QUERY_TIMEOUT_SECONDS];" +
+            return "[out:json][timeout:$OVERPASS_QUERY_TIMEOUT_SECONDS]" +
+                "[maxsize:$OVERPASS_MAXSIZE_BYTES];" +
                 "(" +
                 "nwr[\"amenity\"=\"police\"](around:$radiusMeters,$latStr,$lonStr);" +
                 "nwr[\"amenity\"=\"hospital\"][\"emergency\"=\"yes\"](around:$radiusMeters,$latStr,$lonStr);" +
                 "nwr[\"amenity\"=\"hospital\"][\"healthcare:speciality\"~\"emergency\"]" +
                 "(around:$radiusMeters,$latStr,$lonStr);" +
                 "nwr[\"emergency\"=\"emergency_ward_entrance\"](around:$radiusMeters,$latStr,$lonStr);" +
-                ");out center tags;"
+                ");out center;"
         }
 
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build()
+        fun defaultOkHttpClient(
+            baseClient: OkHttpClient = HttpClientFactory.sharedBaseClient
+        ): OkHttpClient = HttpClientFactory.derive(
+            timeouts = HttpClientTimeouts(
+                connectSeconds = CONNECT_TIMEOUT_SECONDS,
+                readSeconds = READ_TIMEOUT_SECONDS,
+                callSeconds = CALL_TIMEOUT_SECONDS
+            ),
+            baseClient = baseClient
+        )
     }
 }

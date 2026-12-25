@@ -14,7 +14,7 @@ import androidx.camera.core.CameraInfoUnavailableException
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCaptureException
 import androidx.lifecycle.LifecycleOwner
-import com.mayaguideme.service.camera.CameraCaptureService
+import com.mayaguideme.service.camera.CameraCapturePort
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -73,6 +73,15 @@ data class ShareCaptureRuntime(
 )
 
 /**
+ * Narrow ISP contract for registering and unregistering the live OSMDroid [MapView] used by
+ * MMS/Email snapshot capture without exposing full [ShareSnapshotCapturer] internals to UI composables.
+ */
+interface MapViewSnapshotHost {
+    fun attachMapView(mapView: MapView)
+    fun detachMapView(mapView: MapView)
+}
+
+/**
  * Platform implementation of [ShareSnapshotCapturer] (`DEC-009` / Spec `DEC-005` Gate 3):
  * - Captures front camera via single constant [FRONT_CAMERA_SELECTOR] (`DEFAULT_FRONT_CAMERA`).
  * - Captures active OSMDroid [MapView] (including pink `#E91E63` `'X'` marker) via [PixelCopy]
@@ -84,12 +93,12 @@ data class ShareCaptureRuntime(
  */
 class AndroidShareSnapshotCapturer(
     private val appContext: Context,
-    private val cameraCaptureService: CameraCaptureService,
+    private val cameraCaptureService: CameraCapturePort,
     private val processor: HighPassShareImageProcessor = HighPassShareImageProcessor(
         jpegEncoder = AndroidShareJpegEncoder
     ),
     private val runtime: ShareCaptureRuntime = ShareCaptureRuntime()
-) : ShareSnapshotCapturer {
+) : ShareSnapshotCapturer, MapViewSnapshotHost {
 
     @Volatile
     private var lifecycleOwnerRef: WeakReference<LifecycleOwner>? = null
@@ -110,11 +119,11 @@ class AndroidShareSnapshotCapturer(
         if (lifecycleOwnerRef?.get() === lifecycleOwner) lifecycleOwnerRef = null
     }
 
-    fun attachMapView(mapView: MapView) {
+    override fun attachMapView(mapView: MapView) {
         mapViewRef = WeakReference(mapView)
     }
 
-    fun detachMapView(mapView: MapView) {
+    override fun detachMapView(mapView: MapView) {
         if (mapViewRef?.get() === mapView) mapViewRef = null
     }
 
@@ -217,26 +226,29 @@ private object MapViewFrameExtractor {
         mapView.getLocationInWindow(loc)
         val srcRect = Rect(loc[0], loc[1], loc[0] + mapView.width, loc[1] + mapView.height)
         return withTimeoutOrNull(PIXEL_COPY_TIMEOUT_MS) {
-            suspendCancellableCoroutine { cont ->
-                try {
-                    PixelCopy.request(
-                        window,
-                        srcRect,
-                        destBitmap,
-                        { copyResult ->
-                            if (cont.isActive) {
-                                cont.resume(copyResult == PixelCopy.SUCCESS)
-                            }
-                        },
-                        Handler(Looper.getMainLooper())
-                    )
-                } catch (_: IllegalArgumentException) {
-                    if (cont.isActive) cont.resume(false)
-                } catch (_: IllegalStateException) {
-                    if (cont.isActive) cont.resume(false)
-                }
-            }
+            awaitPixelCopy(window, srcRect, destBitmap)
         } ?: false
+    }
+
+    private suspend fun awaitPixelCopy(
+        window: Window,
+        srcRect: Rect,
+        destBitmap: Bitmap
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        val complete: (Boolean) -> Unit = { ok -> if (cont.isActive) cont.resume(ok) }
+        try {
+            PixelCopy.request(
+                window,
+                srcRect,
+                destBitmap,
+                { copyResult -> complete(copyResult == PixelCopy.SUCCESS) },
+                Handler(Looper.getMainLooper())
+            )
+        } catch (_: IllegalArgumentException) {
+            complete(false)
+        } catch (_: IllegalStateException) {
+            complete(false)
+        }
     }
 
     private suspend fun awaitNextChoreographerFrame() {
@@ -255,7 +267,7 @@ private object MapViewFrameExtractor {
 private object FrontCameraFrameExtractor {
 
     suspend fun capture(
-        cameraCaptureService: CameraCaptureService,
+        cameraCaptureService: CameraCapturePort,
         owner: LifecycleOwner?,
         hasCameraPermission: Boolean
     ): Pair<RgbImageFrame?, String?> {

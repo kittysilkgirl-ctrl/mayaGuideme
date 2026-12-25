@@ -46,8 +46,7 @@ data class NearbyEmergencyServices(
 }
 
 /**
- * Typed UDF-friendly outcome returned by [maya.domain.usecase.LoadNearbyEmergencyServicesUseCase]
- * and [maya.domain.usecase.FindNearestEmergencyServicesUseCase].
+ * Typed UDF-friendly outcome returned by [maya.domain.usecase.LoadNearbyEmergencyServicesUseCase].
  */
 sealed interface EmergencyServicesResult {
     data class Success(val services: NearbyEmergencyServices) : EmergencyServicesResult

@@ -42,10 +42,15 @@ class Settings(BaseSettings):
     OVERPASS_USER_AGENT: str = Field(
         default="MayaGuideMe/0.1.0 (+https://maya.codebabe.dev)"
     )
-    OVERPASS_TIMEOUT_SECONDS: float = Field(default=6.0, gt=0.5, le=20.0)
+    OVERPASS_TIMEOUT_SECONDS: float = Field(default=16.0, gt=0.5, le=25.0)
     SEARCH_RADIUS_M: float = Field(default=150.0, gt=10.0, le=500.0)
     VIEW_CONE_HALF_ANGLE_DEG: float = Field(default=65.0, gt=10.0, le=180.0)
     MAX_RECONCILED_DRIFT_M: float = Field(default=200.0, gt=10.0, le=1000.0)
+
+    ABBY_LEDGER_ENABLED: bool = Field(default=False)
+    ABBY_LEDGER_DB_PATH: str = Field(default="")
+    ABBY_LEDGER_WAL_PATH: str = Field(default="")
+    ABBY_LEDGER_FAIL_CLOSED: bool = Field(default=False)
 
 
 @lru_cache(maxsize=1)

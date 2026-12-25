@@ -1,6 +1,16 @@
 package maya.domain.share
 
 /**
+ * Domain interactor contract for [CaptureHighPassShareBundleUseCase], enabling Kotlin `by` decorators.
+ */
+fun interface CaptureHighPassShareBundleInteractor {
+    suspend fun execute(
+        channel: ShareChannel,
+        hasCameraPermission: Boolean
+    ): CapturedShareBundle
+}
+
+/**
  * Domain use case coordinating the B&W high-pass snapshot capture pipeline (`DEC-009` / Spec `DEC-005` Section 2.D):
  * - Completely bypassed for [ShareChannel.SMS] (zero camera capture, zero `MapView` snapshot,
  *   and zero `cacheDir/share_temp/` writes).
@@ -10,9 +20,9 @@ package maya.domain.share
  */
 class CaptureHighPassShareBundleUseCase(
     private val snapshotCapturer: ShareSnapshotCapturer
-) {
+) : CaptureHighPassShareBundleInteractor {
 
-    suspend fun execute(
+    override suspend fun execute(
         channel: ShareChannel,
         hasCameraPermission: Boolean
     ): CapturedShareBundle {

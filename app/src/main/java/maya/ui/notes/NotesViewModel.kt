@@ -15,19 +15,19 @@ import maya.domain.notes.MediaLoadResult
 import maya.domain.notes.MediaRepository
 import maya.domain.notes.NoteGeoClusterer
 import maya.domain.notes.NoteGeoRef
-import maya.domain.usecase.DeleteNoteUseCase
-import maya.domain.usecase.GetNotesUseCase
+import maya.domain.usecase.DeleteNoteInteractor
+import maya.domain.usecase.GetNotesInteractor
+import maya.domain.usecase.SaveNoteInteractor
 import maya.domain.usecase.SaveNoteRequest
 import maya.domain.usecase.SaveNoteResult
-import maya.domain.usecase.SaveNoteUseCase
 
 /**
  * Domain use-case bundle for [NotesViewModel] keeping constructor arity compact.
  */
 data class NotesInteractors(
-    val getNotesUseCase: GetNotesUseCase,
-    val saveNoteUseCase: SaveNoteUseCase,
-    val deleteNoteUseCase: DeleteNoteUseCase,
+    val getNotesUseCase: GetNotesInteractor,
+    val saveNoteUseCase: SaveNoteInteractor,
+    val deleteNoteUseCase: DeleteNoteInteractor,
     val mediaRepository: MediaRepository
 )
 

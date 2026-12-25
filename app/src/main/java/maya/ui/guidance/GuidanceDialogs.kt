@@ -35,6 +35,7 @@ import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.share.ShareChannel
 import maya.domain.share.ShareRecipientDialogUiState
 import maya.ui.emergency.EmergencyPoiDetailUiState
+import maya.ui.emergency.EmergencyRouteModeOptions
 import maya.ui.emergency.EmergencyServicesDialog
 
 private val HUD_ACTION_BUTTON_TOUCH_SIZE = 48.dp
@@ -428,14 +429,15 @@ fun EmergencyPoiDetailDialog(
     detailState: EmergencyPoiDetailUiState?,
     onDismiss: () -> Unit,
     onShowRoute: (EmergencyServicePlace) -> Unit,
-    onDialerUnavailable: (String) -> Unit
+    onDialerUnavailable: (String) -> Unit,
+    routeModeOptions: EmergencyRouteModeOptions = EmergencyRouteModeOptions()
 ) {
     EmergencyServicesDialog(
         selectedPlace = detailState?.poi,
         onDismiss = onDismiss,
         detailState = detailState,
         onShowRoute = onShowRoute,
-        onDialerUnavailable = onDialerUnavailable
+        routeModeOptions = routeModeOptions.copy(onDialerUnavailable = onDialerUnavailable)
     )
 }
 

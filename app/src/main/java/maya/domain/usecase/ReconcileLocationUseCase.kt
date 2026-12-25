@@ -75,6 +75,14 @@ data class ReconcileRuntimeOptions(
 )
 
 /**
+ * Domain interactor contract for [ReconcileLocationUseCase], enabling Kotlin `by` decorators.
+ */
+interface ReconcileLocationInteractor {
+    suspend fun warmUp(consentGranted: Boolean): Boolean
+    suspend fun execute(input: ReconcileInput): GuidanceResult<ReconciledFix>
+}
+
+/**
  * Orchestrates hosted `maya-spatial-edge` reconciliation (both no-photo and CameraX with-photo)
  * for Maya Guide Me, applies dead-reckoning delta compensation over round-trip latency, uses
  * server-resolved `what3words` on `HTTP 200`, and invokes local BYOK [What3WordsResolver] only as
@@ -86,7 +94,7 @@ class ReconcileLocationUseCase(
     private val cellularProvider: CellularTelemetryProvider,
     private val networkProvider: NetworkConnectivityProvider,
     options: ReconcileRuntimeOptions = ReconcileRuntimeOptions()
-) {
+) : ReconcileLocationInteractor {
 
     private val what3WordsResolver: What3WordsResolver = options.what3WordsResolver
     private val clockEpochMs: () -> Long = options.clockEpochMs ?: options.quotaClock::nowEpochMs
@@ -96,7 +104,7 @@ class ReconcileLocationUseCase(
      * Silently pre-warms `maya-spatial-edge` (`GET /health`) only when user consent is granted
      * and an active network connection is available.
      */
-    suspend fun warmUp(consentGranted: Boolean): Boolean =
+    override suspend fun warmUp(consentGranted: Boolean): Boolean =
         if (!consentGranted || !networkProvider.isOnline()) {
             false
         } else {
@@ -109,7 +117,7 @@ class ReconcileLocationUseCase(
      * cannot produce any valid coordinate; upstream/network/quota failures always degrade cleanly
      * to [LocationSource.RAW_GPS_FALLBACK] carrying any structured `quotaFailure`.
      */
-    suspend fun execute(input: ReconcileInput): GuidanceResult<ReconciledFix> = when {
+    override suspend fun execute(input: ReconcileInput): GuidanceResult<ReconciledFix> = when {
         !input.consentGranted -> {
             diagnosticsLogger.logFailure("reconcile_consent", GuidanceError.ConsentRequired)
             GuidanceResult.Failure(GuidanceError.ConsentRequired)

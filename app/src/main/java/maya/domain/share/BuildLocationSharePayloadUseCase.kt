@@ -28,6 +28,13 @@ data class LocationShareTelemetrySnapshot(
 )
 
 /**
+ * Domain interactor contract for [BuildLocationSharePayloadUseCase], enabling Kotlin `by` decorators.
+ */
+fun interface BuildLocationSharePayloadInteractor {
+    suspend fun execute(snapshot: LocationShareTelemetrySnapshot): String
+}
+
+/**
  * Assembles a structured plain-text spatial telemetry summary for SMS, MMS, and Email sharing
  * (`DEC-009` / Spec `DEC-005` Section 2.C).
  *
@@ -37,9 +44,9 @@ data class LocationShareTelemetrySnapshot(
 class BuildLocationSharePayloadUseCase(
     private val locationProvider: LocationProvider,
     private val gpsTimeoutMs: Long = MAX_GPS_FETCH_TIMEOUT_MS
-) {
+) : BuildLocationSharePayloadInteractor {
 
-    suspend fun execute(snapshot: LocationShareTelemetrySnapshot): String {
+    override suspend fun execute(snapshot: LocationShareTelemetrySnapshot): String {
         val freshFix = fetchFreshGpsWithinTimeout(snapshot.hasLocationPermission)
         val coords = resolveCoordinates(freshFix, snapshot)
 

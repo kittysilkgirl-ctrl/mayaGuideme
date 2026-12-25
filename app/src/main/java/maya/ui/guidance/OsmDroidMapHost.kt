@@ -16,7 +16,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import kotlin.math.hypot
-import maya.data.share.AndroidShareSnapshotCapturer
+import maya.data.share.MapViewSnapshotHost
 import maya.domain.emergency.EmergencyRoute
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.spatial.MapCameraAction
@@ -29,10 +29,10 @@ import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 
 /**
- * Optional [AndroidShareSnapshotCapturer] hook provided by `MainActivity` so MMS and Email share
+ * Optional [MapViewSnapshotHost] hook provided by `MainActivity` so MMS and Email share
  * flows can snapshot the live [MapView] (`PixelCopy` with `Canvas` fallback) on the main thread.
  */
-val LocalShareSnapshotCapturer = staticCompositionLocalOf<AndroidShareSnapshotCapturer?> { null }
+val LocalShareSnapshotCapturer = staticCompositionLocalOf<MapViewSnapshotHost?> { null }
 
 /**
  * Measured overlay safe-area geometry in root pixels for vertical OSMDroid camera centering

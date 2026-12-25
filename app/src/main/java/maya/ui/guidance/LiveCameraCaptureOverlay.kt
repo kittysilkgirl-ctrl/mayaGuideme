@@ -35,7 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.mayaguideme.service.camera.CameraCaptureService
+import com.mayaguideme.service.camera.CameraCapturePort
 import java.util.concurrent.ExecutionException
 import maya.R
 
@@ -50,7 +50,7 @@ private const val SCRIM_ALPHA = 0.72f
  */
 @Composable
 fun LiveCameraCaptureOverlay(
-    cameraCaptureService: CameraCaptureService,
+    cameraCaptureService: CameraCapturePort,
     onTakePicture: () -> Unit,
     onDismiss: () -> Unit,
     onCameraBindError: () -> Unit,
@@ -88,14 +88,14 @@ fun LiveCameraCaptureOverlay(
 }
 
 /**
- * Binds CameraX [Preview] and [CameraCaptureService.imageCapture] to [LocalLifecycleOwner]
+ * Binds CameraX [Preview] and [CameraCapturePort.imageCapture] to [LocalLifecycleOwner]
  * and unbinds deterministically on dispose.
  *
  * Hardware/UI-verified on Pixel 8 Pro.
  */
 @Composable
 private fun BindCameraPreviewEffect(
-    cameraCaptureService: CameraCaptureService,
+    cameraCaptureService: CameraCapturePort,
     previewView: PreviewView,
     onBoundChanged: (Boolean) -> Unit,
     onCameraBindError: () -> Unit

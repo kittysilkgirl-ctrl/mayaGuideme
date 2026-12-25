@@ -78,36 +78,32 @@ class AndroidCellularTelemetryProvider(
      *
      * Hardware/UI-verified on Pixel 8 Pro.
      */
+    private val hasFineLocationPermission: Boolean
+        get() = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
     @RequiresApi(Build.VERSION_CODES.Q)
-    private suspend fun requestCellInfoApi29(manager: TelephonyManager): List<CellInfo> =
-        suspendCancellableCoroutine { continuation ->
-            val hasFine = ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasFine) {
-                if (continuation.isActive) continuation.resume(emptyList())
-                return@suspendCancellableCoroutine
+    private suspend fun requestCellInfoApi29(manager: TelephonyManager): List<CellInfo> {
+        if (!hasFineLocationPermission) return emptyList()
+        return suspendCancellableCoroutine { continuation ->
+            val resumeList: (List<CellInfo>) -> Unit = { cells ->
+                if (continuation.isActive) continuation.resume(cells)
+            }
+            val callback = object : TelephonyManager.CellInfoCallback() {
+                override fun onCellInfo(cellInfo: MutableList<CellInfo>) = resumeList(cellInfo.toList())
+                override fun onError(errorCode: Int, detail: Throwable?) = resumeList(emptyList())
             }
             try {
-                manager.requestCellInfoUpdate(
-                    ContextCompat.getMainExecutor(appContext),
-                    object : TelephonyManager.CellInfoCallback() {
-                        override fun onCellInfo(cellInfo: MutableList<CellInfo>) {
-                            if (continuation.isActive) continuation.resume(cellInfo.toList())
-                        }
-
-                        override fun onError(errorCode: Int, detail: Throwable?) {
-                            if (continuation.isActive) continuation.resume(emptyList())
-                        }
-                    }
-                )
+                manager.requestCellInfoUpdate(ContextCompat.getMainExecutor(appContext), callback)
             } catch (_: SecurityException) {
-                if (continuation.isActive) continuation.resume(emptyList())
+                resumeList(emptyList())
             } catch (_: IllegalStateException) {
-                if (continuation.isActive) continuation.resume(emptyList())
+                resumeList(emptyList())
             }
         }
+    }
 
     /**
      * Reads cached cell info on API 28 devices where `requestCellInfoUpdate` is unavailable.
@@ -115,11 +111,7 @@ class AndroidCellularTelemetryProvider(
      * Hardware/UI-verified on API 28 fallback.
      */
     private fun readLegacyCellInfo(manager: TelephonyManager): List<CellInfo> {
-        val hasFine = ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasFine) return emptyList()
+        if (!hasFineLocationPermission) return emptyList()
         return try {
             manager.allCellInfo.orEmpty()
         } catch (_: SecurityException) {

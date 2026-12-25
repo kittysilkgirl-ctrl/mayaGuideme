@@ -1,13 +1,23 @@
 package maya.data.emergency
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import java.io.File
+import java.util.Base64
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import maya.core.storage.ValueCipher
 import maya.domain.emergency.EmergencyFetchOutcome
 import maya.domain.emergency.EmergencyLookupFailure
 import maya.domain.emergency.EmergencyPoiDataSourceType
@@ -17,6 +27,7 @@ import maya.domain.emergency.EmergencyServicesRemoteDataSource
 import maya.domain.emergency.NearbyEmergencyServices
 import maya.domain.time.QuotaClock
 import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,7 +38,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * 1:1 BDD unit tests for [EmergencyServicesRepositoryImpl] + [EncryptedEmergencyPoiCacheStore]
+ * 1:1 BDD unit tests for [EmergencyServicesRepositoryImpl] + [DataStoreEmergencyPoiCacheStore]
  * using real Google Tink AES-256-GCM primitives covering Scenarios 2, 3, 4, and 5.
  */
 class EmergencyServicesRepositoryImplTest {
@@ -35,31 +46,47 @@ class EmergencyServicesRepositoryImplTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private lateinit var cacheFile: File
-    private lateinit var realTinkCipher: EmergencyPoiAeadCipher
-    private lateinit var cacheStore: EncryptedEmergencyPoiCacheStore
+    private lateinit var testScope: CoroutineScope
+    private lateinit var dataStoreFile: File
+    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var cacheStore: DataStoreEmergencyPoiCacheStore
 
     private val originLat = 51.79477
     private val originLon = -1.28262
 
     @Before
     fun setUp() {
+        testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         AeadConfig.register()
         val aead: Aead = KeysetHandle.generateNew(KeyTemplates.get("AES256_GCM"))
             .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
-        realTinkCipher = object : EmergencyPoiAeadCipher {
-            override fun encrypt(plaintext: ByteArray, associatedData: ByteArray): ByteArray =
-                aead.encrypt(plaintext, associatedData)
+        val realTinkCipher = object : ValueCipher {
+            override fun encrypt(plaintext: String, associatedData: String): String {
+                val ciphertext = aead.encrypt(
+                    plaintext.toByteArray(Charsets.UTF_8),
+                    associatedData.toByteArray(Charsets.UTF_8)
+                )
+                return Base64.getEncoder().encodeToString(ciphertext)
+            }
 
-            override fun decrypt(ciphertext: ByteArray, associatedData: ByteArray): ByteArray =
-                aead.decrypt(ciphertext, associatedData)
+            override fun decrypt(encodedCiphertext: String, associatedData: String): String {
+                val ciphertext = Base64.getDecoder().decode(encodedCiphertext)
+                val plaintext = aead.decrypt(ciphertext, associatedData.toByteArray(Charsets.UTF_8))
+                return String(plaintext, Charsets.UTF_8)
+            }
         }
-        cacheFile = File(tempFolder.root, "encrypted_emergency_cache/poi_cache.enc")
-        cacheStore = EncryptedEmergencyPoiCacheStore(
-            cacheFile = cacheFile,
-            aeadCipher = realTinkCipher,
+        dataStoreFile = File(tempFolder.root, "maya_emergency_poi_cache.preferences_pb")
+        dataStore = PreferenceDataStoreFactory.create(scope = testScope) { dataStoreFile }
+        cacheStore = DataStoreEmergencyPoiCacheStore(
+            dataStore = dataStore,
+            cipher = realTinkCipher,
             ioDispatcher = Dispatchers.Unconfined
         )
+    }
+
+    @After
+    fun tearDown() {
+        testScope.cancel()
     }
 
     @Test
@@ -73,19 +100,16 @@ class EmergencyServicesRepositoryImplTest {
                 clock = QuotaClock { nowMs }
             )
 
-            // First call hits remote and persists encrypted spatial cell
             val first = repo.loadNearbyServices(originLat, originLon)
             assertTrue(first is EmergencyFetchOutcome.Success)
             assertEquals(EmergencyPoiDataSourceType.LIVE, (first as EmergencyFetchOutcome.Success).services.source)
             assertEquals(1, remote.callCount)
-            assertTrue(cacheFile.isFile)
+            assertTrue(dataStoreFile.isFile)
 
-            // Verify on-disk cache is real Tink ciphertext (zero plaintext leakage)
-            val diskBytes = cacheFile.readBytes().toString(Charsets.UTF_8)
+            val diskBytes = dataStoreFile.readBytes().toString(Charsets.UTF_8)
             assertFalse(diskBytes.contains("John Radcliffe"))
             assertFalse(diskBytes.contains("Kidlington Police"))
 
-            // 12 hours later (< 24h fresh TTL) in the same ~1 km cell -> zero network calls!
             nowMs += 12L * 60L * 60L * 1_000L
             val cached = repo.loadNearbyServices(originLat + 0.001, originLon - 0.001)
             assertTrue(cached is EmergencyFetchOutcome.Success)
@@ -116,10 +140,8 @@ class EmergencyServicesRepositoryImplTest {
                 clock = QuotaClock { nowMs }
             )
 
-            // Seed cache on Day 0
             assertTrue(repo.loadNearbyServices(originLat, originLon) is EmergencyFetchOutcome.Success)
 
-            // Advance 3 days (between 24h and 7d) and move ~4 km away (within 15 km radius) while mirrors fail
             nowMs += 3L * 24L * 60L * 60L * 1_000L
             shouldFailRemote = true
             val fallback = repo.loadNearbyServices(originLat - 0.03, originLon + 0.02)
@@ -147,7 +169,6 @@ class EmergencyServicesRepositoryImplTest {
             )
             val useCase = LoadNearbyEmergencyServicesUseCase(repo)
 
-            // Cold empty cache -> unreachable banner
             val emptyMiss = useCase.execute(originLat, originLon)
             assertTrue(emptyMiss is maya.domain.emergency.EmergencyServicesResult.Unavailable)
             assertEquals(
@@ -155,13 +176,11 @@ class EmergencyServicesRepositoryImplTest {
                 (emptyMiss as maya.domain.emergency.EmergencyServicesResult.Unavailable).message
             )
 
-            // Seed cache, then jump > 7 days -> expired stale cache is NOT served
             cacheStore.write(originLat, originLon, sampleOxfordServices(), nowMs)
             nowMs += 8L * 24L * 60L * 60L * 1_000L
             val expiredMiss = repo.loadNearbyServices(originLat, originLon)
             assertTrue(expiredMiss is EmergencyFetchOutcome.Failure)
 
-            // Reset time within 2 days, but move > 50 km away (London) -> outside 15 km radius
             nowMs = 10_000_000L + 2L * 24L * 60L * 60L * 1_000L
             val farMiss = repo.loadNearbyServices(51.5074, -0.1278)
             assertTrue(farMiss is EmergencyFetchOutcome.Failure)
@@ -171,7 +190,6 @@ class EmergencyServicesRepositoryImplTest {
     fun `cache enforces LRU cap of 20 cells and self-heals corrupted AEAD ciphertext without crashing`() =
         runBlocking {
             val baseTime = 1_000_000L
-            // Write 25 distinct spatial cells -> oldest 5 evicted
             for (i in 0 until 25) {
                 cacheStore.write(
                     latitude = 51.0 + i * 0.05,
@@ -185,11 +203,15 @@ class EmergencyServicesRepositoryImplTest {
             assertEquals(null, evictedOldest)
             assertNotNull(retainedNewest)
 
-            // Corrupt the ciphertext file on disk -> self-heals cleanly to cache miss
-            cacheFile.writeBytes("corrupted-aead-ciphertext".toByteArray())
+            dataStore.edit { prefs ->
+                prefs[DataStoreEmergencyPoiCacheStore.KEY_CELLS_CIPHERTEXT] = "corrupted-aead-ciphertext"
+            }
             val afterCorruption = cacheStore.readFresh(51.0 + 24 * 0.05, -1.0, baseTime + 30_000L, 86_400_000L)
             assertEquals(null, afterCorruption)
-            assertFalse(cacheFile.exists())
+            assertEquals(
+                null,
+                dataStore.data.first()[DataStoreEmergencyPoiCacheStore.KEY_CELLS_CIPHERTEXT]
+            )
         }
 
     private fun sampleOxfordServices(): NearbyEmergencyServices = NearbyEmergencyServices(

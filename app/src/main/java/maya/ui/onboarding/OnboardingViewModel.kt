@@ -27,14 +27,6 @@ sealed interface OnboardingStep {
 }
 
 /**
- * Value bundle for optional Personal Gemini and Personal what3words BYOK keys.
- */
-data class ByokFormValues(
-    val geminiApiKey: String? = null,
-    val what3wordsApiKey: String? = null
-)
-
-/**
  * Explicit user edit intent for a masked personal BYOK channel so leaving a masked field blank
  * preserves an already-saved key rather than accidentally wiping it (`rc4-gold-honesty-and-opsec-hardening`
  * Scenario 4).

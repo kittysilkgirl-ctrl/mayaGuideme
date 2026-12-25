@@ -99,19 +99,9 @@ fun NotesScreen(
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) {
-            val mimeType = context.contentResolver.getType(uri)
-                ?: MediaAttachmentRef.DEFAULT_IMAGE_MIME_TYPE
-            val bytes = try {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            } catch (_: IOException) {
-                null
-            } catch (_: SecurityException) {
-                null
-            }
-            if (bytes != null && bytes.isNotEmpty()) {
-                callbacks.onAttachImageBytes(bytes, mimeType)
-            }
+        val picked = uri?.let { readPickedImageAttachment(context, it) }
+        if (picked != null) {
+            callbacks.onAttachImageBytes(picked.first, picked.second)
         }
     }
 
@@ -131,6 +121,22 @@ fun NotesScreen(
             )
         }
     }
+}
+
+private fun readPickedImageAttachment(
+    context: android.content.Context,
+    uri: Uri
+): Pair<ByteArray, String>? {
+    val mimeType = context.contentResolver.getType(uri)
+        ?: MediaAttachmentRef.DEFAULT_IMAGE_MIME_TYPE
+    val bytes = try {
+        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+    return bytes?.takeIf { it.isNotEmpty() }?.let { it to mimeType }
 }
 
 @Composable

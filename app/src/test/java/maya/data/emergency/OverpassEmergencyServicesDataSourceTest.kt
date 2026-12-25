@@ -1,12 +1,19 @@
 package maya.data.emergency
 
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import maya.domain.emergency.EmergencyDelayProvider
 import maya.domain.emergency.EmergencyFetchOutcome
 import maya.domain.emergency.EmergencyLookupFailure
+import maya.domain.logging.GuidanceDiagnosticsLogger
+import maya.domain.model.GuidanceError
 import maya.domain.time.QuotaClock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,8 +28,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 1:1 BDD unit tests for [OverpassEmergencyServicesDataSource] covering
- * `emergency-services-overlay-resilience-and-caching.yaml` Scenarios 1, 2, and 7.
+ * 1:1 BDD unit tests for [OverpassEmergencyServicesDataSource] covering `DEC-013` Scenarios 1, 2,
+ * and 7 plus `DEC-015` Overpass stall fixes (`[out:json][timeout:15][maxsize:16777216]`,
+ * `out center;`, HTTP status + JSON `remark` logging/failover, exponential backoff, and in-flight
+ * request deduplication).
  */
 class OverpassEmergencyServicesDataSourceTest {
 
@@ -31,7 +40,7 @@ class OverpassEmergencyServicesDataSourceTest {
     private val originLon = -1.28262
 
     @Test
-    fun `Scenario 1 - nwr query attaches MayaGuideMe User-Agent and expands 10km to 20km when category missing`() =
+    fun `Scenario 1 - nwr query attaches User-Agent, timeout 15, maxsize 16MB, out center, and expands 8km to 20km`() =
         runBlocking {
             val capturedUserAgents = mutableListOf<String?>()
             val capturedBodies = mutableListOf<String>()
@@ -70,22 +79,22 @@ class OverpassEmergencyServicesDataSourceTest {
             assertEquals("John Radcliffe Hospital", services.accidentAndEmergency?.name)
             assertTrue(services.accidentAndEmergency?.hasConfirmedAeDepartment == true)
 
-            // Verify User-Agent contract on every outbound call
+            // Verify explicit User-Agent on every outbound call
             assertTrue(capturedUserAgents.isNotEmpty())
             assertTrue(capturedUserAgents.all { it == OverpassEmergencyServicesDataSource.USER_AGENT_VALUE })
 
-            // Verify nwr + out center tags + 10000 -> 20000 radius progression
+            // Verify [out:json][timeout:15][maxsize:16777216], nwr, out center;, and 8000 -> 20000 progression
             assertEquals(2, capturedBodies.size)
-            assertTrue(capturedBodies[0].contains("nwr") && capturedBodies[0].contains("10000"))
-            assertTrue(
-                capturedBodies[0].contains("out+center+tags") ||
-                    capturedBodies[0].contains("out%20center%20tags")
-            )
-            assertTrue(capturedBodies[1].contains("20000"))
+            val decodedFirst = java.net.URLDecoder.decode(capturedBodies[0], "UTF-8")
+            val decodedSecond = java.net.URLDecoder.decode(capturedBodies[1], "UTF-8")
+            assertTrue(decodedFirst.contains("[out:json][timeout:15][maxsize:16777216]"))
+            assertTrue(decodedFirst.contains("nwr") && decodedFirst.contains("around:8000"))
+            assertTrue(decodedFirst.endsWith("out center;"))
+            assertTrue(decodedSecond.contains("around:20000"))
         }
 
     @Test
-    fun `Scenario 2 - HTTP 429 and timeout trigger 400ms backoff and sequential failover across mirror pool`() =
+    fun `Scenario 2 - HTTP 429 and timeout trigger exponential backoff and sequential failover across mirror pool`() =
         runBlocking {
             val requestedUrls = mutableListOf<String>()
             val recordedBackoffs = mutableListOf<Long>()
@@ -99,7 +108,7 @@ class OverpassEmergencyServicesDataSourceTest {
                         OverpassEmergencyServicesDataSource.DEFAULT_MIRRORS[0] ->
                             jsonResponse(request, 429, "Too Many Requests")
                         OverpassEmergencyServicesDataSource.DEFAULT_MIRRORS[1] ->
-                            throw SocketTimeoutException("Simulated 6s hotel Wi-Fi read timeout")
+                            throw SocketTimeoutException("Simulated hotel Wi-Fi read timeout")
                         else ->
                             jsonResponse(request, 200, POLICE_RELATION_AND_AE_WAY_JSON)
                     }
@@ -119,11 +128,99 @@ class OverpassEmergencyServicesDataSourceTest {
             assertNotNull(services.policeStation)
             assertNotNull(services.accidentAndEmergency)
             assertEquals(OverpassEmergencyServicesDataSource.DEFAULT_MIRRORS, requestedUrls)
-            assertEquals(listOf(400L, 400L), recordedBackoffs)
+            assertEquals(listOf(400L, 800L), recordedBackoffs)
         }
 
     @Test
-    fun `Scenario 2 - wall-clock budget cap stops mirror loop cleanly within 18 seconds`() =
+    fun `DEC-015 - HTTP 200 Overpass JSON remark timeout logs status and remark and fails over to secondary mirror`() =
+        runBlocking {
+            val loggedStages = mutableListOf<Pair<String, String>>()
+            val diagnostics = object : GuidanceDiagnosticsLogger {
+                override fun logStage(stage: String, detail: String) {
+                    loggedStages += stage to detail
+                }
+
+                override fun logFailure(stage: String, error: GuidanceError) = Unit
+            }
+            val requestedUrls = mutableListOf<String>()
+
+            val fakeClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val url = request.url.toString()
+                    requestedUrls += url
+                    if (url == OverpassEmergencyServicesDataSource.DEFAULT_MIRRORS[0]) {
+                        val timeoutRemark =
+                            "runtime error: Query timed out in around at line 1 after 16 seconds."
+                        jsonResponse(
+                            request,
+                            200,
+                            """{"version":0.6,"remark":"$timeoutRemark","elements":[]}"""
+                        )
+                    } else {
+                        jsonResponse(request, 200, POLICE_RELATION_AND_AE_WAY_JSON)
+                    }
+                }
+                .build()
+
+            val dataSource = OverpassEmergencyServicesDataSource(
+                callFactory = fakeClient,
+                delayProvider = EmergencyDelayProvider { },
+                diagnosticsLogger = diagnostics,
+                ioDispatcher = Dispatchers.Unconfined
+            )
+
+            val outcome = dataSource.fetchNearby(originLat, originLon)
+
+            assertTrue(outcome is EmergencyFetchOutcome.Success)
+            assertEquals(OverpassEmergencyServicesDataSource.DEFAULT_MIRRORS.take(2), requestedUrls)
+            assertTrue(loggedStages.any { it.first == "overpass_emergency_http" && it.second.contains("status=200") })
+            assertTrue(
+                loggedStages.any {
+                    it.first == "overpass_emergency_remark" &&
+                        it.second.contains("status=200") &&
+                        it.second.contains("Query timed out")
+                }
+            )
+        }
+
+    @Test
+    fun `DEC-015 - concurrent requests for same spatial cell deduplicate into a single Overpass network call`() =
+        runBlocking {
+            val networkHits = AtomicInteger(0)
+            val firstHitEntered = CountDownLatch(1)
+            val releaseGate = CountDownLatch(1)
+
+            val fakeClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    networkHits.incrementAndGet()
+                    firstHitEntered.countDown()
+                    releaseGate.await(3, TimeUnit.SECONDS)
+                    jsonResponse(chain.request(), 200, POLICE_RELATION_AND_AE_WAY_JSON)
+                }
+                .build()
+
+            val dataSource = OverpassEmergencyServicesDataSource(
+                callFactory = fakeClient,
+                config = OverpassDataSourceConfig(endpoints = listOf("https://mirror1.test/api")),
+                delayProvider = EmergencyDelayProvider { },
+                ioDispatcher = Dispatchers.IO
+            )
+
+            val call1 = async(Dispatchers.Default) { dataSource.fetchNearby(originLat, originLon) }
+            assertTrue(firstHitEntered.await(2, TimeUnit.SECONDS))
+            val call2 = async(Dispatchers.Default) { dataSource.fetchNearby(originLat + 0.0002, originLon - 0.0002) }
+            val call3 = async(Dispatchers.Default) { dataSource.fetchNearby(originLat, originLon) }
+            Thread.sleep(60)
+            releaseGate.countDown()
+
+            val results = awaitAll(call1, call2, call3)
+            assertEquals(1, networkHits.get())
+            assertTrue(results.all { it is EmergencyFetchOutcome.Success })
+        }
+
+    @Test
+    fun `Scenario 2 - wall-clock budget cap stops mirror loop cleanly when budget is exhausted`() =
         runBlocking {
             var nowMs = 1_000_000L
             val clock = QuotaClock { nowMs }
@@ -132,7 +229,7 @@ class OverpassEmergencyServicesDataSourceTest {
             val fakeClient = OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     requestedUrls += chain.request().url.toString()
-                    nowMs += 19_000L // Simulate exhausting entire 18s budget on first mirror
+                    nowMs += OverpassEmergencyServicesDataSource.TOTAL_BUDGET_MS + 1_000L
                     throw SocketTimeoutException("Slow hotel Wi-Fi")
                 }
                 .build()

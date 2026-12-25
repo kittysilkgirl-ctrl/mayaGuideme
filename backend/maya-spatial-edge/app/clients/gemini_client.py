@@ -127,6 +127,81 @@ _GEMINI_RESPONSE_SCHEMA = types.Schema(
 )
 
 
+def _extract_error_status_and_blob(exc: Exception) -> tuple[int | None, str]:
+    raw_code = getattr(exc, "code", None)
+    if raw_code is None:
+        raw_code = getattr(exc, "status_code", None)
+    status_code = raw_code if isinstance(raw_code, int) else None
+
+    parts_to_scan: list[str] = []
+    for attr in ("response_json", "details", "message"):
+        val = getattr(exc, attr, None)
+        if val is None:
+            continue
+        try:
+            parts_to_scan.append(json.dumps(val) if isinstance(val, (dict, list)) else str(val))
+        except TypeError:
+            parts_to_scan.append(str(val))
+    parts_to_scan.append(type(exc).__name__)
+    return status_code, " ".join(parts_to_scan).lower()
+
+
+def _classify_byok_key_rejection(
+    status_code: int | None,
+    blob: str,
+) -> SpatialQuotaHttpError | None:
+    has_invalid_marker = any(marker in blob for marker in _INVALID_KEY_MARKERS)
+    is_key_rejected = (
+        status_code in (401, 403)
+        or (status_code in (400, None) and has_invalid_marker)
+    )
+    if not is_key_rejected:
+        return None
+    return SpatialQuotaHttpError(
+        http_status=401,
+        dto=SpatialReconcileQuotaErrorDto(
+            error_code="USER_BYOK_INVALID",
+            exhausted_service="GEMINI_SPATIAL",
+            exhausted_scope="USER_BYOK",
+            retryable=False,
+            resupply_window_hours=None,
+        ),
+    )
+
+
+def _classify_rate_limit_error(
+    scope: QuotaScopeLiteral,
+    blob: str,
+) -> SpatialQuotaHttpError:
+    is_daily = any(marker in blob for marker in _DAILY_QUOTA_MARKERS)
+    if is_daily:
+        error_code = (
+            "USER_BYOK_QUOTA_EXHAUSTED"
+            if scope == "USER_BYOK"
+            else "SHARED_QUOTA_EXHAUSTED"
+        )
+        return SpatialQuotaHttpError(
+            http_status=429,
+            dto=SpatialReconcileQuotaErrorDto(
+                error_code=error_code,
+                exhausted_service="GEMINI_SPATIAL",
+                exhausted_scope=scope,
+                retryable=False,
+                resupply_window_hours=24,
+            ),
+        )
+    return SpatialQuotaHttpError(
+        http_status=429,
+        dto=SpatialReconcileQuotaErrorDto(
+            error_code="TRANSIENT_RATE_BURST",
+            exhausted_service="GEMINI_SPATIAL",
+            exhausted_scope=scope,
+            retryable=True,
+            resupply_window_hours=None,
+        ),
+    )
+
+
 def classify_gemini_upstream_error(
     exc: Exception,
     scope: QuotaScopeLiteral,
@@ -138,72 +213,15 @@ def classify_gemini_upstream_error(
     - HTTP 429 with PerMinute / short burst violation -> HTTP 429 TRANSIENT_RATE_BURST (retryable=True, window=None)
     - Any other transient upstream failure -> None (caller falls back to grounded raw GPS).
     """
-    raw_code = getattr(exc, "code", None)
-    if raw_code is None:
-        raw_code = getattr(exc, "status_code", None)
-    status_code = raw_code if isinstance(raw_code, int) else None
-
-    parts_to_scan: list[str] = []
-    for attr in ("response_json", "details", "message"):
-        val = getattr(exc, attr, None)
-        if val is not None:
-            try:
-                parts_to_scan.append(
-                    json.dumps(val) if isinstance(val, (dict, list)) else str(val)
-                )
-            except TypeError:
-                parts_to_scan.append(str(val))
-    parts_to_scan.append(type(exc).__name__)
-    blob = " ".join(parts_to_scan).lower()
+    status_code, blob = _extract_error_status_and_blob(exc)
 
     if scope == "USER_BYOK":
-        has_invalid_marker = any(marker in blob for marker in _INVALID_KEY_MARKERS)
-        is_key_rejected = (
-            status_code in (401, 403)
-            or (status_code == 400 and has_invalid_marker)
-            or (status_code is None and has_invalid_marker)
-        )
-        if is_key_rejected:
-            return SpatialQuotaHttpError(
-                http_status=401,
-                dto=SpatialReconcileQuotaErrorDto(
-                    error_code="USER_BYOK_INVALID",
-                    exhausted_service="GEMINI_SPATIAL",
-                    exhausted_scope="USER_BYOK",
-                    retryable=False,
-                    resupply_window_hours=None,
-                ),
-            )
+        byok_error = _classify_byok_key_rejection(status_code, blob)
+        if byok_error is not None:
+            return byok_error
 
     if status_code == 429 or "resource_exhausted" in blob:
-        is_daily = any(marker in blob for marker in _DAILY_QUOTA_MARKERS)
-        if is_daily:
-            error_code = (
-                "USER_BYOK_QUOTA_EXHAUSTED"
-                if scope == "USER_BYOK"
-                else "SHARED_QUOTA_EXHAUSTED"
-            )
-            return SpatialQuotaHttpError(
-                http_status=429,
-                dto=SpatialReconcileQuotaErrorDto(
-                    error_code=error_code,
-                    exhausted_service="GEMINI_SPATIAL",
-                    exhausted_scope=scope,
-                    retryable=False,
-                    resupply_window_hours=24,
-                ),
-            )
-
-        return SpatialQuotaHttpError(
-            http_status=429,
-            dto=SpatialReconcileQuotaErrorDto(
-                error_code="TRANSIENT_RATE_BURST",
-                exhausted_service="GEMINI_SPATIAL",
-                exhausted_scope=scope,
-                retryable=True,
-                resupply_window_hours=None,
-            ),
-        )
+        return _classify_rate_limit_error(scope, blob)
 
     return None
 

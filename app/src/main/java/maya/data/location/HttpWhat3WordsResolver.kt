@@ -1,7 +1,6 @@
 package maya.data.location
 
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +10,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import maya.data.json.MinimalJson
 import maya.data.json.asString
 import maya.data.json.get
+import maya.data.network.HttpClientFactory
+import maya.data.network.HttpClientTimeouts
 import maya.domain.location.What3WordsResolver
 import maya.domain.logging.GuidanceDiagnosticsLogger
 import maya.domain.logging.NoOpGuidanceDiagnosticsLogger
@@ -146,10 +147,15 @@ class HttpWhat3WordsResolver(
         private const val CALL_TIMEOUT_SECONDS = 4L
         internal const val WHAT3WORDS_TIMEOUT_MS = 4_000L
 
-        internal fun defaultWhat3WordsOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build()
+        internal fun defaultWhat3WordsOkHttpClient(
+            baseClient: OkHttpClient = HttpClientFactory.sharedBaseClient
+        ): OkHttpClient = HttpClientFactory.derive(
+            timeouts = HttpClientTimeouts(
+                connectSeconds = CONNECT_TIMEOUT_SECONDS,
+                readSeconds = CALL_TIMEOUT_SECONDS,
+                callSeconds = CALL_TIMEOUT_SECONDS
+            ),
+            baseClient = baseClient
+        )
     }
 }

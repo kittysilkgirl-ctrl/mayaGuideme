@@ -28,41 +28,57 @@ class AndroidNetworkTransitionObserver(
             return@callbackFlow
         }
 
-        var lastValidatedSignature: String? = null
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(
-                network: Network,
-                networkCapabilities: NetworkCapabilities
-            ) {
-                val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-                if (!isValidated) return
-                val transport = classifyTransport(networkCapabilities)
-                val signature = "${network.networkHandle}:$transport"
-                if (lastValidatedSignature != null && lastValidatedSignature != signature) {
-                    trySend(transport)
-                }
-                lastValidatedSignature = signature
-            }
-        }
-
-        val registered = try {
-            manager.registerDefaultNetworkCallback(callback)
-            true
-        } catch (_: SecurityException) {
-            false
-        } catch (_: IllegalArgumentException) {
-            false
-        }
+        val callback = createTransitionCallback { transport -> trySend(transport) }
+        val registered = registerDefaultCallbackSafely(manager, callback)
 
         awaitClose {
             if (registered) {
-                try {
-                    manager.unregisterNetworkCallback(callback)
-                } catch (_: IllegalArgumentException) {
-                    // Already unregistered by system.
-                }
+                unregisterCallbackSafely(manager, callback)
             }
+        }
+    }
+
+    private fun createTransitionCallback(
+        onTransition: (String) -> Unit
+    ): ConnectivityManager.NetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        private var lastValidatedSignature: String? = null
+
+        override fun onCapabilitiesChanged(
+            network: Network,
+            networkCapabilities: NetworkCapabilities
+        ) {
+            val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (!isValidated) return
+            val transport = classifyTransport(networkCapabilities)
+            val signature = "${network.networkHandle}:$transport"
+            if (lastValidatedSignature != null && lastValidatedSignature != signature) {
+                onTransition(transport)
+            }
+            lastValidatedSignature = signature
+        }
+    }
+
+    private fun registerDefaultCallbackSafely(
+        manager: ConnectivityManager,
+        callback: ConnectivityManager.NetworkCallback
+    ): Boolean = try {
+        manager.registerDefaultNetworkCallback(callback)
+        true
+    } catch (_: SecurityException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
+    private fun unregisterCallbackSafely(
+        manager: ConnectivityManager,
+        callback: ConnectivityManager.NetworkCallback
+    ) {
+        try {
+            manager.unregisterNetworkCallback(callback)
+        } catch (_: IllegalArgumentException) {
+            // Already unregistered by system.
         }
     }
 

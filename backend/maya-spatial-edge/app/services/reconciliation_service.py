@@ -5,10 +5,9 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from app.clients.gemini_client import GeminiSpatialClient, SpatialQuotaHttpError
-from app.clients.overpass_client import OverpassClient
-from app.clients.what3words_client import What3WordsClient
+from app.clients.gemini_client import SpatialQuotaHttpError
 from app.geo import OsmCandidate, haversine_distance_m, initial_bearing_deg
+from app.ledger.models import LedgerEventType
 from app.schemas import (
     ComparableWaypoint,
     GeminiSpatialDraft,
@@ -21,7 +20,14 @@ from app.schemas import (
     SpatialReconcileRequest,
     SpatialReconcileResponse,
 )
-from app.services.rate_limiter import ChannelBucketLimits, SharedPoolRateLimiter
+from app.services.protocols import (
+    AuditWriterProtocol,
+    GeminiClientProtocol,
+    OverpassClientProtocol,
+    RateLimiterProtocol,
+    What3WordsClientProtocol,
+)
+from app.services.rate_limiter import ChannelBucketLimits
 
 logger = logging.getLogger("maya_spatial_edge.reconcile")
 
@@ -32,6 +38,7 @@ class ReconcileCallContext:
 
     install_id: str = "default-install"
     client_ip: str = "127.0.0.1"
+    correlation_id: str = "default-correlation"
     user_gemini_api_key: str | None = None
     user_what3words_api_key: str | None = None
 
@@ -45,10 +52,10 @@ class ReconciliationService:
 
     def __init__(
         self,
-        overpass_client: OverpassClient,
-        gemini_client: GeminiSpatialClient,
-        what3words_client: What3WordsClient | None = None,
-        rate_limiter: SharedPoolRateLimiter | None = None,
+        overpass_client: OverpassClientProtocol,
+        gemini_client: GeminiClientProtocol,
+        what3words_client: What3WordsClientProtocol | None = None,
+        rate_limiter: RateLimiterProtocol | None = None,
         shared_gemini_api_key: str = "",
         shared_what3words_api_key: str = "",
         edge_free_tier_enabled: bool = True,
@@ -56,6 +63,7 @@ class ReconciliationService:
         gemini_bucket_limits: ChannelBucketLimits = ChannelBucketLimits(25, 60, 1_000),
         w3w_bucket_limits: ChannelBucketLimits = ChannelBucketLimits(25, 60, 1_000),
         max_reconciled_drift_m: float = 200.0,
+        audit_writer: AuditWriterProtocol | None = None,
     ) -> None:
         self._overpass = overpass_client
         self._gemini = gemini_client
@@ -68,64 +76,206 @@ class ReconciliationService:
         self._gemini_limits = gemini_bucket_limits
         self._w3w_limits = w3w_bucket_limits
         self._max_drift_m = max_reconciled_drift_m
+        self._audit_writer = audit_writer
+
+    def _record_audit_event(
+        self,
+        *,
+        correlation_id: str,
+        event_type: LedgerEventType,
+        payload: dict[str, object],
+    ) -> None:
+        if self._audit_writer is not None:
+            self._audit_writer.append_event(
+                correlation_id=correlation_id,
+                event_type=event_type,
+                payload=payload,
+            )
 
     async def reconcile(
         self,
         request: SpatialReconcileRequest,
         context: ReconcileCallContext = ReconcileCallContext(),
     ) -> SpatialReconcileResponse:
-        """Executes end-to-end spatial reconciliation with per-channel quota isolation."""
+        """Executes end-to-end spatial reconciliation with per-channel quota isolation & audit ledger."""
         user_gemini_key = (context.user_gemini_api_key or "").strip() or None
         gemini_scope: QuotaScopeLiteral = (
             "USER_BYOK" if user_gemini_key is not None else "SHARED_FREE_TIER"
         )
+        has_photo = request.image_768_highpass_base64 is not None
+
+        self._record_audit_event(
+            correlation_id=context.correlation_id,
+            event_type=LedgerEventType.REQUEST_RECEIVED,
+            payload={
+                "has_photo": has_photo,
+                "gemini_scope": gemini_scope,
+                "gps_accuracy_m": request.gps_raw.accuracy_m,
+                "transport_type": request.network_link.transport_type,
+            },
+        )
 
         if gemini_scope == "SHARED_FREE_TIER":
-            self._enforce_shared_gemini_budget(context)
+            self._enforce_shared_budget_with_audit(context)
 
+        osm_candidates = await self._fetch_overpass_with_audit(request, context)
+        base_response = await self._reconcile_with_gemini_or_fallback(
+            request=request,
+            osm_candidates=osm_candidates,
+            user_gemini_key=user_gemini_key,
+            gemini_scope=gemini_scope,
+            context=context,
+        )
+        return await self._enrich_what3words_and_complete(base_response, context)
+
+    def _enforce_shared_budget_with_audit(self, context: ReconcileCallContext) -> None:
+        try:
+            self._enforce_shared_gemini_budget(context)
+        except SpatialQuotaHttpError as quota_err:
+            self._record_audit_event(
+                correlation_id=context.correlation_id,
+                event_type=LedgerEventType.REQUEST_COMPLETED,
+                payload={
+                    "status": "FAIL",
+                    "error_code": quota_err.dto.error_code,
+                    "http_status": quota_err.http_status,
+                },
+            )
+            raise
+
+    async def _fetch_overpass_with_audit(
+        self,
+        request: SpatialReconcileRequest,
+        context: ReconcileCallContext,
+    ) -> list[OsmCandidate]:
         osm_candidates = await self._overpass.fetch_forward_candidates(
             gps_raw=request.gps_raw,
             orientation=request.camera_orientation,
         )
+        self._record_audit_event(
+            correlation_id=context.correlation_id,
+            event_type=LedgerEventType.SUBQUERY_RESULT,
+            payload={
+                "subquery": "overpass",
+                "status": "OK" if osm_candidates else "EMPTY_OR_DEGRADED",
+                "candidate_count": len(osm_candidates),
+            },
+        )
+        return osm_candidates
 
+    async def _reconcile_with_gemini_or_fallback(
+        self,
+        request: SpatialReconcileRequest,
+        osm_candidates: list[OsmCandidate],
+        user_gemini_key: str | None,
+        gemini_scope: QuotaScopeLiteral,
+        context: ReconcileCallContext,
+    ) -> SpatialReconcileResponse:
         has_photo = request.image_768_highpass_base64 is not None
         if not has_photo and not osm_candidates:
-            base_response = self._build_fallback_response(request=request, osm_candidates=[])
-        else:
-            try:
-                draft = await self._gemini.reconcile(
-                    request=request,
-                    osm_candidates=osm_candidates,
-                    api_key_override=user_gemini_key,
-                    scope=gemini_scope,
-                )
-                base_response = self._finalize_and_validate(
-                    request=request,
-                    draft=draft,
-                    osm_candidates=osm_candidates,
-                )
-            except SpatialQuotaHttpError:
-                raise
-            except Exception as exc:  # noqa: BLE001 — non-quota failure degrades safely to raw GPS
-                logger.warning(
-                    "gemini_reconcile_fallback",
-                    extra={"error_type": type(exc).__name__, "has_photo": has_photo},
-                )
-                base_response = self._build_fallback_response(
-                    request=request,
-                    osm_candidates=osm_candidates,
-                )
+            self._record_audit_event(
+                correlation_id=context.correlation_id,
+                event_type=LedgerEventType.SUBQUERY_RESULT,
+                payload={"subquery": "gemini", "status": "SKIPPED_NO_INPUT"},
+            )
+            return self._build_fallback_response(request=request, osm_candidates=[])
 
+        try:
+            draft = await self._gemini.reconcile(
+                request=request,
+                osm_candidates=osm_candidates,
+                api_key_override=user_gemini_key,
+                scope=gemini_scope,
+            )
+            base_response = self._finalize_and_validate(
+                request=request,
+                draft=draft,
+                osm_candidates=osm_candidates,
+            )
+            self._record_audit_event(
+                correlation_id=context.correlation_id,
+                event_type=LedgerEventType.SUBQUERY_RESULT,
+                payload={
+                    "subquery": "gemini",
+                    "status": "OK",
+                    "reconciliation_mode": base_response.reconciliation_mode,
+                    "fallback_to_raw_gps": base_response.fallback_to_raw_gps,
+                },
+            )
+            return base_response
+        except SpatialQuotaHttpError as quota_err:
+            self._record_audit_event(
+                correlation_id=context.correlation_id,
+                event_type=LedgerEventType.SUBQUERY_RESULT,
+                payload={
+                    "subquery": "gemini",
+                    "status": "FAIL",
+                    "error_code": quota_err.dto.error_code,
+                },
+            )
+            self._record_audit_event(
+                correlation_id=context.correlation_id,
+                event_type=LedgerEventType.REQUEST_COMPLETED,
+                payload={
+                    "status": "FAIL",
+                    "error_code": quota_err.dto.error_code,
+                    "http_status": quota_err.http_status,
+                },
+            )
+            raise
+        except Exception as exc:  # noqa: BLE001 — non-quota failure degrades safely to raw GPS
+            logger.warning(
+                "gemini_reconcile_fallback",
+                extra={"error_type": type(exc).__name__, "has_photo": has_photo},
+            )
+            self._record_audit_event(
+                correlation_id=context.correlation_id,
+                event_type=LedgerEventType.SUBQUERY_RESULT,
+                payload={
+                    "subquery": "gemini",
+                    "status": "FALLBACK",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return self._build_fallback_response(
+                request=request,
+                osm_candidates=osm_candidates,
+            )
+
+    async def _enrich_what3words_and_complete(
+        self,
+        base_response: SpatialReconcileResponse,
+        context: ReconcileCallContext,
+    ) -> SpatialReconcileResponse:
         words, quota_status = await self._resolve_what3words_and_status(
             location=base_response.reconciled_location,
             context=context,
         )
-        return base_response.model_copy(
-            update={
-                "what3words": words,
-                "quota_status": quota_status,
-            }
+        w3w_status = (
+            "EXHAUSTED"
+            if quota_status.what3words_exhausted
+            else ("OK" if words else "SKIPPED_OR_UNAVAILABLE")
         )
+        self._record_audit_event(
+            correlation_id=context.correlation_id,
+            event_type=LedgerEventType.SUBQUERY_RESULT,
+            payload={"subquery": "what3words", "status": w3w_status},
+        )
+        final_response = base_response.model_copy(
+            update={"what3words": words, "quota_status": quota_status}
+        )
+        self._record_audit_event(
+            correlation_id=context.correlation_id,
+            event_type=LedgerEventType.REQUEST_COMPLETED,
+            payload={
+                "status": "OK",
+                "reconciliation_mode": final_response.reconciliation_mode,
+                "fallback_to_raw_gps": final_response.fallback_to_raw_gps,
+                "waypoint_count": len(final_response.comparable_waypoints),
+                "what3words_exhausted": quota_status.what3words_exhausted,
+            },
+        )
+        return final_response
 
     def _enforce_shared_gemini_budget(self, context: ReconcileCallContext) -> None:
         if not self._edge_free_tier_enabled or not self._shared_gemini_key:

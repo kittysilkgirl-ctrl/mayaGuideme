@@ -27,15 +27,30 @@ import maya.domain.emergency.UkJurisdictionChecker
  *   with zero stuck spinners: UK Police -> `101` (`Dial 101`), UK A&E -> `111` (`Dial 111`),
  *   non-UK -> honest `Direct non-emergency number not listed` with no Dial CTA.
  */
-class ResolveEmergencyPoiDetailsUseCase(
-    private val secondaryLookupPort: EmergencyPoiSecondaryLookupPort? = null,
-    enrichmentTimeoutMs: Long = DEFAULT_ENRICHMENT_TIMEOUT_MS
-) {
-    val effectiveTimeoutMs: Long = enrichmentTimeoutMs.coerceIn(1L, MAX_ENRICHMENT_TIMEOUT_MS)
-
+/**
+ * Domain interactor contract for [ResolveEmergencyPoiDetailsUseCase], enabling Kotlin `by` decorators.
+ */
+interface ResolveEmergencyPoiDetailsInteractor {
     fun resolveAsFlow(
         poi: EmergencyServicePlace,
         osmTags: Map<String, String> = emptyMap()
+    ): Flow<EmergencyPoiContactDetails>
+
+    suspend fun resolve(
+        poi: EmergencyServicePlace,
+        osmTags: Map<String, String> = emptyMap()
+    ): EmergencyPoiContactDetails
+}
+
+class ResolveEmergencyPoiDetailsUseCase(
+    private val secondaryLookupPort: EmergencyPoiSecondaryLookupPort? = null,
+    enrichmentTimeoutMs: Long = DEFAULT_ENRICHMENT_TIMEOUT_MS
+) : ResolveEmergencyPoiDetailsInteractor {
+    val effectiveTimeoutMs: Long = enrichmentTimeoutMs.coerceIn(1L, MAX_ENRICHMENT_TIMEOUT_MS)
+
+    override fun resolveAsFlow(
+        poi: EmergencyServicePlace,
+        osmTags: Map<String, String>
     ): Flow<EmergencyPoiContactDetails> = channelFlow {
         val initialAddress = poi.address?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { PoiFieldState.Resolved(value = it) }
@@ -70,9 +85,9 @@ class ResolveEmergencyPoiDetailsUseCase(
         send(finalizeTerminal(poi = poi, current = current))
     }
 
-    suspend fun resolve(
+    override suspend fun resolve(
         poi: EmergencyServicePlace,
-        osmTags: Map<String, String> = emptyMap()
+        osmTags: Map<String, String>
     ): EmergencyPoiContactDetails = resolveAsFlow(poi = poi, osmTags = osmTags).last()
 
     private suspend fun runBoundedSecondaryLookup(
@@ -83,37 +98,48 @@ class ResolveEmergencyPoiDetailsUseCase(
     ): EmergencyPoiContactDetails {
         var latest = initial
         withTimeoutOrNull(effectiveTimeoutMs) {
-            coroutineScope {
-                val addressDeferred = if (latest.addressState is PoiFieldState.Loading) {
-                    async { safeLookupAddress(port, poi) }
-                } else {
-                    null
+            latest = executeConcurrentLookups(
+                poi = poi,
+                port = port,
+                initial = latest,
+                onProgress = { updated ->
+                    latest = updated
+                    if (updated.isStillLoading) onPartialUpdate(updated)
                 }
-                val phoneDeferred = if (latest.phoneState is PoiFieldState.Loading) {
-                    async { safeLookupPhone(port, poi) }
-                } else {
-                    null
-                }
-
-                val addressResult = addressDeferred?.await()
-                if (addressResult != null) {
-                    latest = applyAddressLookup(latest, addressResult)
-                    if (latest.isStillLoading) {
-                        onPartialUpdate(latest)
-                    }
-                }
-
-                if (phoneDeferred != null && latest.phoneState is PoiFieldState.Loading) {
-                    val fetchedPhone = phoneDeferred.await()
-                    val sanitized = EmergencyPoiPhoneSanitizer.sanitizeDirectPhone(fetchedPhone)
-                    latest = latest.copy(
-                        phoneState = sanitized?.let(::buildDirectPhoneState)
-                            ?: resolveFallbackPhoneState(poi, latest.countryCode)
-                    )
-                }
-            }
+            )
         }
         return latest
+    }
+
+    private suspend fun executeConcurrentLookups(
+        poi: EmergencyServicePlace,
+        port: EmergencyPoiSecondaryLookupPort,
+        initial: EmergencyPoiContactDetails,
+        onProgress: suspend (EmergencyPoiContactDetails) -> Unit
+    ): EmergencyPoiContactDetails = coroutineScope {
+        val addressDeferred = if (initial.addressState is PoiFieldState.Loading) {
+            async { safeLookupAddress(port, poi) }
+        } else {
+            null
+        }
+        val phoneDeferred = if (initial.phoneState is PoiFieldState.Loading) {
+            async { safeLookupPhone(port, poi) }
+        } else {
+            null
+        }
+
+        var current = initial
+        addressDeferred?.await()?.let { addressResult ->
+            current = applyAddressLookup(current, addressResult)
+            onProgress(current)
+        }
+        if (phoneDeferred != null && current.phoneState is PoiFieldState.Loading) {
+            val sanitized = EmergencyPoiPhoneSanitizer.sanitizeDirectPhone(phoneDeferred.await())
+            val nextPhone = sanitized?.let(::buildDirectPhoneState)
+                ?: resolveFallbackPhoneState(poi, current.countryCode)
+            current = current.copy(phoneState = nextPhone)
+        }
+        current
     }
 
     private fun applyAddressLookup(

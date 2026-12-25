@@ -2,7 +2,6 @@ package maya.data.emergency
 
 import java.io.IOException
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +16,8 @@ import maya.domain.emergency.EmergencyServiceType
 import maya.domain.location.NetworkConnectivityProvider
 import maya.domain.logging.GuidanceDiagnosticsLogger
 import maya.domain.logging.NoOpGuidanceDiagnosticsLogger
+import maya.data.network.HttpClientFactory
+import maya.data.network.HttpClientTimeouts
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
@@ -241,10 +242,15 @@ class WebEmergencyPlaceDetailsEnricher(
         private const val HEADER_ACCEPT = "Accept"
         private const val MIME_JSON = "application/json"
 
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .callTimeout(HTTP_TIMEOUT_SECONDS + 1L, TimeUnit.SECONDS)
-            .build()
+        fun defaultOkHttpClient(
+            baseClient: OkHttpClient = HttpClientFactory.sharedBaseClient
+        ): OkHttpClient = HttpClientFactory.derive(
+            timeouts = HttpClientTimeouts(
+                connectSeconds = HTTP_TIMEOUT_SECONDS,
+                readSeconds = HTTP_TIMEOUT_SECONDS,
+                callSeconds = HTTP_TIMEOUT_SECONDS + 1L
+            ),
+            baseClient = baseClient
+        )
     }
 }

@@ -11,10 +11,10 @@ import maya.domain.notes.MediaLoadResult
 import maya.domain.notes.MediaRepository
 
 /**
- * IO-dispatched [MediaRepository] delegating strictly to [EncryptedMediaLocalDataSource] on-device.
+ * IO-dispatched [MediaRepository] delegating strictly to [MediaLocalDataSource] on-device.
  */
 class MediaRepositoryImpl(
-    private val localDataSource: EncryptedMediaLocalDataSource,
+    private val localDataSource: MediaLocalDataSource,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : MediaRepository {
 

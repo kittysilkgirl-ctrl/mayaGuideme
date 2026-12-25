@@ -5,8 +5,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import maya.domain.share.BuildLocationSharePayloadInteractor
 import maya.domain.share.BuildLocationSharePayloadUseCase
-import maya.domain.share.CaptureHighPassShareBundleUseCase
+import maya.domain.share.CaptureHighPassShareBundleInteractor
 import maya.domain.share.CapturedShareBundle
 import maya.domain.share.LocationShareTelemetrySnapshot
 import maya.domain.share.ShareChannel
@@ -21,8 +22,8 @@ import maya.domain.share.ShareRecipientValidator
  * Optional dependency bundle for the 3-channel top-right HUD share workflow (`SMS`, `MMS`, `Email`).
  */
 data class HudShareDependencies(
-    val buildPayloadUseCase: BuildLocationSharePayloadUseCase? = null,
-    val captureBundleUseCase: CaptureHighPassShareBundleUseCase? = null,
+    val buildPayloadUseCase: BuildLocationSharePayloadInteractor? = null,
+    val captureBundleUseCase: CaptureHighPassShareBundleInteractor? = null,
     val intentDispatcher: ShareIntentDispatcher? = null
 )
 

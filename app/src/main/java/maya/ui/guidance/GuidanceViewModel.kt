@@ -25,15 +25,15 @@ import maya.domain.model.TelemetryValidators
 import maya.domain.time.QuotaClock
 import maya.domain.usecase.MotionSample
 import maya.domain.usecase.ReconcileInput
-import maya.domain.usecase.ReconcileLocationUseCase
-import maya.domain.usecase.ResolveGuidanceLocationUseCase
+import maya.domain.usecase.ReconcileLocationInteractor
+import maya.domain.usecase.ResolveGuidanceLocationInteractor
 
 /**
  * Domain interactor and clock bundle for [GuidanceViewModel] keeping constructor arity compact.
  */
 data class GuidanceInteractors(
-    val resolveLocationUseCase: ResolveGuidanceLocationUseCase,
-    val reconcileLocationUseCase: ReconcileLocationUseCase? = null,
+    val resolveLocationUseCase: ResolveGuidanceLocationInteractor,
+    val reconcileLocationUseCase: ReconcileLocationInteractor? = null,
     val quotaClock: QuotaClock = QuotaClock { System.currentTimeMillis() },
     val hudShare: HudShareDependencies = HudShareDependencies()
 )
@@ -62,7 +62,7 @@ class GuidanceViewModel(
     constructor(
         preferencesStore: SecurePreferencesStore,
         cameraCaptureGateway: CameraCaptureGateway,
-        resolveLocationUseCase: ResolveGuidanceLocationUseCase,
+        resolveLocationUseCase: ResolveGuidanceLocationInteractor,
         compassSensorProvider: CompassSensorProvider,
         networkConnectivityProvider: NetworkConnectivityProvider,
         externalScope: CoroutineScope? = null
@@ -75,7 +75,7 @@ class GuidanceViewModel(
         externalScope = externalScope
     )
 
-    private val resolveLocationUseCase: ResolveGuidanceLocationUseCase
+    private val resolveLocationUseCase: ResolveGuidanceLocationInteractor
         get() = interactors.resolveLocationUseCase
 
     private val quotaCoordinator = QuotaLatchCoordinator(

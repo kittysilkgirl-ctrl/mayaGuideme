@@ -7,6 +7,7 @@
         <exclude domain="file" path="encrypted_media/" />
         <exclude domain="sharedpref" path="maya_notes_tink_keyset_prefs.xml" />
         <exclude domain="file" path="encrypted_emergency_cache/" />
+        <exclude domain="file" path="datastore/maya_emergency_poi_cache.preferences_pb" />
         <exclude domain="sharedpref" path="maya_emergency_tink_keyset_prefs.xml" />
     </cloud-backup>
     <device-transfer>
@@ -16,6 +17,7 @@
         <exclude domain="file" path="encrypted_media/" />
         <exclude domain="sharedpref" path="maya_notes_tink_keyset_prefs.xml" />
         <exclude domain="file" path="encrypted_emergency_cache/" />
+        <exclude domain="file" path="datastore/maya_emergency_poi_cache.preferences_pb" />
         <exclude domain="sharedpref" path="maya_emergency_tink_keyset_prefs.xml" />
     </device-transfer>
 </data-extraction-rules>

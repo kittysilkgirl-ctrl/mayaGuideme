@@ -12,7 +12,7 @@ import maya.domain.emergency.NearbyEmergencyServices
 import maya.domain.location.LocationProvider
 import maya.domain.model.GpsFix
 import maya.domain.model.GuidanceResult
-import maya.domain.usecase.FindNearestEmergencyServicesUseCase
+import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,7 +39,7 @@ class EmergencyServicesViewModelTest {
     fun `pressing EMS button plots police and A&E on map and tapping pin reveals phone and address`() {
         val sample = sampleServices()
         val vm = EmergencyServicesViewModel(
-            findNearestUseCase = FindNearestEmergencyServicesUseCase(FakeRepo(Result.success(sample))),
+            loadNearbyUseCase = LoadNearbyEmergencyServicesUseCase(FakeRepo(Result.success(sample))),
             externalScope = testScope
         )
 
@@ -99,7 +99,7 @@ class EmergencyServicesViewModelTest {
                 )
         }
         val vm = EmergencyServicesViewModel(
-            findNearestUseCase = FindNearestEmergencyServicesUseCase(repo),
+            loadNearbyUseCase = LoadNearbyEmergencyServicesUseCase(repo),
             locationProvider = provider,
             externalScope = testScope
         )
@@ -114,7 +114,7 @@ class EmergencyServicesViewModelTest {
     @Test
     fun `surfaces calm error message and hides overlay when repository fails`() {
         val vm = EmergencyServicesViewModel(
-            findNearestUseCase = FindNearestEmergencyServicesUseCase(
+            loadNearbyUseCase = LoadNearbyEmergencyServicesUseCase(
                 FakeRepo(Result.failure(IOException("Offline")))
             ),
             externalScope = testScope
@@ -124,7 +124,10 @@ class EmergencyServicesViewModelTest {
 
         assertFalse(vm.uiState.value.isOverlayVisible)
         assertFalse(vm.uiState.value.isLoading)
-        assertEquals("Offline", vm.uiState.value.errorMessage)
+        assertEquals(
+            LoadNearbyEmergencyServicesUseCase.UNREACHABLE_BANNER_MESSAGE,
+            vm.uiState.value.errorMessage
+        )
     }
 
     private fun sampleServices(): NearbyEmergencyServices = NearbyEmergencyServices(

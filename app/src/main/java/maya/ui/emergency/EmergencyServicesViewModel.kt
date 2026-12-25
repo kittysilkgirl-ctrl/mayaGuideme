@@ -18,17 +18,24 @@ import maya.domain.emergency.EmergencyRoute
 import maya.domain.emergency.EmergencyRouteRepository
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServicesResult
+import maya.domain.emergency.EmergencyTravelMode
 import maya.domain.emergency.NearbyEmergencyServices
 import maya.domain.emergency.NetworkTransitionObserver
 import maya.domain.emergency.PoiFieldState
 import maya.domain.location.LocationProvider
 import maya.domain.model.GuidanceResult
 import maya.domain.model.TelemetryValidators
-import maya.domain.usecase.FindNearestEmergencyServicesUseCase
-import maya.domain.usecase.LoadNearbyEmergencyServicesUseCase
+import maya.domain.usecase.LoadNearbyEmergencyServicesInteractor
+import maya.domain.usecase.ResolveEmergencyPoiDetailsInteractor
 import maya.domain.usecase.ResolveEmergencyPoiDetailsUseCase
 
-private typealias EmergencyLookupAction = suspend (Double?, Double?, Boolean) -> EmergencyServicesResult
+private data class EmergencyLookupHooks(
+    val lookup: suspend (Double?, Double?, Boolean) -> EmergencyServicesResult,
+    val peekCached: (Double?, Double?) -> NearbyEmergencyServices? = { _, _ -> null },
+    val preCache: suspend (Double?, Double?) -> EmergencyServicesResult = { lat, lon ->
+        lookup(lat, lon, false)
+    }
+)
 
 /**
  * Optional collaborators for [EmergencyServicesViewModel] keeping constructor arity compact.
@@ -37,45 +44,51 @@ data class EmergencyServicesAssistDeps(
     val locationProvider: LocationProvider? = null,
     val networkTransitionObserver: NetworkTransitionObserver? = null,
     val placeDetailsEnricher: EmergencyPlaceDetailsEnricher? = null,
-    val resolvePoiDetailsUseCase: ResolveEmergencyPoiDetailsUseCase? = null,
+    val resolvePoiDetailsUseCase: ResolveEmergencyPoiDetailsInteractor? = null,
     val routeRepository: EmergencyRouteRepository? = null,
     val delayProvider: EmergencyDelayProvider = EmergencyDelayProvider { delay(it) }
 )
 
 /**
  * MVVM + UDF ViewModel driving the resilient map-plotted Police Station & A&E overlay
- * (`DEC-013` / Spec `DEC-007`), per-field bounded detail sheet resolution with UK `101`/`111`
- * fallback and `poiId`-keyed Job cancellation (`DEC-014` / Spec `DEC-008`), and persistent map
- * routing until `Find Me` or `Camera` is pressed again.
+ * (`DEC-013`, `DEC-014`, `DEC-015`):
+ * - `0 ms` synchronous first-frame pin rendering from in-memory / DataStore+Tink pre-cache
+ * - Silent `8,000 m` background pre-caching with `1,500 m` Haversine drift invalidation
+ * - Per-field bounded detail sheet resolution with UK `101`/`111` fallback
+ * - Valhalla/OSRM pedestrian routing with offline bearing fallback & Bus/Transit toggle hook.
  */
 class EmergencyServicesViewModel private constructor(
-    private val lookupAction: EmergencyLookupAction,
+    private val hooks: EmergencyLookupHooks,
     private val deps: EmergencyServicesAssistDeps,
     externalScope: CoroutineScope?
 ) : ViewModel() {
 
     constructor(
-        loadNearbyUseCase: LoadNearbyEmergencyServicesUseCase,
+        loadNearbyUseCase: LoadNearbyEmergencyServicesInteractor,
         deps: EmergencyServicesAssistDeps,
         externalScope: CoroutineScope? = null
     ) : this(
-        lookupAction = { lat, lon, forceRefresh ->
-            loadNearbyUseCase.execute(lat, lon, forceRefresh)
-        },
+        hooks = EmergencyLookupHooks(
+            lookup = loadNearbyUseCase::execute,
+            peekCached = loadNearbyUseCase::peekCachedForImmediateRender,
+            preCache = loadNearbyUseCase::preCache
+        ),
         deps = deps,
         externalScope = externalScope
     )
 
     constructor(
-        loadNearbyUseCase: LoadNearbyEmergencyServicesUseCase,
+        loadNearbyUseCase: LoadNearbyEmergencyServicesInteractor,
         locationProvider: LocationProvider? = null,
         networkTransitionObserver: NetworkTransitionObserver? = null,
         delayProvider: EmergencyDelayProvider = EmergencyDelayProvider { delay(it) },
         externalScope: CoroutineScope? = null
     ) : this(
-        lookupAction = { lat, lon, forceRefresh ->
-            loadNearbyUseCase.execute(lat, lon, forceRefresh)
-        },
+        hooks = EmergencyLookupHooks(
+            lookup = loadNearbyUseCase::execute,
+            peekCached = loadNearbyUseCase::peekCachedForImmediateRender,
+            preCache = loadNearbyUseCase::preCache
+        ),
         deps = EmergencyServicesAssistDeps(
             locationProvider = locationProvider,
             networkTransitionObserver = networkTransitionObserver,
@@ -84,23 +97,12 @@ class EmergencyServicesViewModel private constructor(
         externalScope = externalScope
     )
 
-    constructor(
-        findNearestUseCase: FindNearestEmergencyServicesUseCase,
-        locationProvider: LocationProvider? = null,
-        externalScope: CoroutineScope? = null
-    ) : this(
-        lookupAction = { lat, lon, _ ->
-            findNearestUseCase.execute(lat, lon)
-        },
-        deps = EmergencyServicesAssistDeps(locationProvider = locationProvider),
-        externalScope = externalScope
-    )
-
     private val scope: CoroutineScope = externalScope ?: viewModelScope
     private val mutableUiState = MutableStateFlow(EmergencyServicesUiState())
     val uiState: StateFlow<EmergencyServicesUiState> = mutableUiState.asStateFlow()
 
     private var activeSearchJob: Job? = null
+    private var preCacheJob: Job? = null
     private var autoRefreshJob: Job? = null
     private var activePoiLookupId: String? = null
     private var enrichJob: Job? = null
@@ -114,8 +116,37 @@ class EmergencyServicesViewModel private constructor(
                 observer.validatedNetworkTransitions().collect {
                     val state = mutableUiState.value
                     if (state.isOverlayActive && (state.errorMessage != null || state.isStaleCache)) {
-                        scheduleDebouncedAutoRefresh()
+                        autoRefreshJob?.cancel()
+                        autoRefreshJob = scope.launch {
+                            deps.delayProvider.delayMillis(AUTO_REFRESH_DEBOUNCE_MS)
+                            val latest = mutableUiState.value
+                            val needsRecovery = latest.isOverlayActive &&
+                                !latest.isLoading &&
+                                (latest.errorMessage != null || latest.isStaleCache)
+                            if (needsRecovery) {
+                                launchSearchAction(lastKnownLatitude, lastKnownLongitude, true)
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Silently warms the `8,000 m` DataStore + Tink AES-256 cache and in-memory hot snapshot
+     * when a valid GPS fix arrives so tapping the EMS button renders pins in `0 ms`.
+     */
+    fun preCacheForLocation(latitude: Double?, longitude: Double?) {
+        val valid = latitude != null &&
+            longitude != null &&
+            TelemetryValidators.areValidCoordinates(latitude, longitude)
+        if (valid) {
+            lastKnownLatitude = latitude
+            lastKnownLongitude = longitude
+            if (hooks.peekCached(latitude, longitude) == null && preCacheJob?.isActive != true) {
+                preCacheJob = scope.launch {
+                    hooks.preCache(latitude, longitude)
                 }
             }
         }
@@ -139,12 +170,16 @@ class EmergencyServicesViewModel private constructor(
         if (canHideCleanly) {
             onHideOverlay()
         } else {
+            val lat = knownLatitude ?: lastKnownLatitude
+            val lon = knownLongitude ?: lastKnownLongitude
             val shouldForceRefresh = current.errorMessage != null || current.isStaleCache
-            searchAndPlotOnMap(
-                knownLatitude = knownLatitude ?: lastKnownLatitude,
-                knownLongitude = knownLongitude ?: lastKnownLongitude,
-                forceRefresh = shouldForceRefresh
-            )
+            val instantCached = if (!shouldForceRefresh) hooks.peekCached(lat, lon) else null
+            if (instantCached != null) {
+                activeSearchJob?.cancel()
+                mutableUiState.update { state -> EmergencyStateReducer.applySuccess(state, instantCached) }
+            } else {
+                launchSearchAction(lat, lon, shouldForceRefresh)
+            }
         }
     }
 
@@ -158,11 +193,21 @@ class EmergencyServicesViewModel private constructor(
             lastKnownLatitude = knownLatitude
             lastKnownLongitude = knownLongitude
         }
-        searchAndPlotOnMap(
-            knownLatitude = knownLatitude ?: lastKnownLatitude,
-            knownLongitude = knownLongitude ?: lastKnownLongitude,
-            forceRefresh = true
+        launchSearchAction(
+            knownLatitude ?: lastKnownLatitude,
+            knownLongitude ?: lastKnownLongitude,
+            true
         )
+    }
+
+    fun onSelectTravelMode(mode: EmergencyTravelMode) {
+        val previous = mutableUiState.value.selectedTravelMode
+        if (previous == mode) return
+        mutableUiState.update { state -> state.copy(selectedTravelMode = mode) }
+        val activeDestination = mutableUiState.value.activeRoute?.destination
+        if (activeDestination != null) {
+            onShowRouteToPlace(activeDestination, lastKnownLatitude, lastKnownLongitude)
+        }
     }
 
     fun onSelectPlace(place: EmergencyServicePlace) {
@@ -251,13 +296,14 @@ class EmergencyServicesViewModel private constructor(
         enrichJob?.cancel()
         routeJob?.cancel()
         val target = EmergencyStateReducer.findLatestPlace(mutableUiState.value, place)
+        val travelMode = mutableUiState.value.selectedTravelMode
         mutableUiState.update { state ->
             state.copy(
                 selectedPlace = null,
                 selectedPlaceDetail = null,
                 isEnrichingSelectedPlace = false,
                 isLoadingRoute = true,
-                statusMessage = "Building route to ${target.name}…",
+                statusMessage = "Building ${travelMode.displayLabel.lowercase()} route to ${target.name}…",
                 errorMessage = null
             )
         }
@@ -276,8 +322,12 @@ class EmergencyServicesViewModel private constructor(
                     )
                 }
             } else {
-                val route = deps.routeRepository?.buildRoute(coords.first, coords.second, target)
-                    ?: EmergencyRoute.directFallback(coords.first, coords.second, target)
+                val route = deps.routeRepository?.buildRoute(
+                    originLat = coords.first,
+                    originLon = coords.second,
+                    destination = target,
+                    travelMode = travelMode
+                ) ?: EmergencyRoute.directFallback(coords.first, coords.second, target, travelMode)
                 mutableUiState.update { state -> EmergencyStateReducer.applyRoute(state, route) }
             }
         }
@@ -314,29 +364,7 @@ class EmergencyServicesViewModel private constructor(
         }
     }
 
-    private fun scheduleDebouncedAutoRefresh() {
-        autoRefreshJob?.cancel()
-        autoRefreshJob = scope.launch {
-            deps.delayProvider.delayMillis(AUTO_REFRESH_DEBOUNCE_MS)
-            val state = mutableUiState.value
-            val stillNeedsRecovery = state.isOverlayActive &&
-                !state.isLoading &&
-                (state.errorMessage != null || state.isStaleCache)
-            if (stillNeedsRecovery) {
-                searchAndPlotOnMap(
-                    knownLatitude = lastKnownLatitude,
-                    knownLongitude = lastKnownLongitude,
-                    forceRefresh = true
-                )
-            }
-        }
-    }
-
-    private fun searchAndPlotOnMap(
-        knownLatitude: Double?,
-        knownLongitude: Double?,
-        forceRefresh: Boolean
-    ) {
+    private val launchSearchAction: (Double?, Double?, Boolean) -> Unit = { knownLat, knownLon, forceRefresh ->
         activeSearchJob?.cancel()
         mutableUiState.update { state ->
             val keepExistingPins = state.isOverlayVisible && state.visiblePlaces.isNotEmpty()
@@ -354,10 +382,10 @@ class EmergencyServicesViewModel private constructor(
         activeSearchJob = scope.launch {
             val coords = EmergencyStateReducer.resolveCoordinates(
                 locationProvider = deps.locationProvider,
-                knownLatitude = knownLatitude,
-                knownLongitude = knownLongitude
+                knownLatitude = knownLat,
+                knownLongitude = knownLon
             )
-            val result = lookupAction(coords?.first, coords?.second, forceRefresh)
+            val result = hooks.lookup(coords?.first, coords?.second, forceRefresh)
             mutableUiState.update { state ->
                 when (result) {
                     is EmergencyServicesResult.Success ->

@@ -3,7 +3,7 @@ package maya.data.camera
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.camera.core.ImageCaptureException
-import com.mayaguideme.service.camera.CameraCaptureService
+import com.mayaguideme.service.camera.CameraCapturePort
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -19,11 +19,11 @@ import maya.domain.model.GuidanceError
 import maya.domain.model.GuidanceResult
 
 /**
- * Concrete [CameraCaptureGateway] bridging CameraX [CameraCaptureService] to the pure-Kotlin
+ * Concrete [CameraCaptureGateway] bridging CameraX [CameraCapturePort] to the pure-Kotlin
  * 768px Rec. 709 high-pass grayscale pipeline and quality-85 JPEG Base64 encoder.
  */
 class CameraXSpatialCaptureGateway(
-    private val cameraCaptureService: CameraCaptureService,
+    private val cameraCaptureService: CameraCapturePort,
     private val imageProcessor: SpatialImageProcessor = HighPassGrayscaleProcessor(),
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : CameraCaptureGateway {

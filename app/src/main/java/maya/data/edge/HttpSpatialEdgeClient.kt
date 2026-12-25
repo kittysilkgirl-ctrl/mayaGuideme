@@ -4,7 +4,6 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.time.Instant
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,6 +14,8 @@ import maya.data.json.asDouble
 import maya.data.json.asString
 import maya.data.json.get
 import maya.data.location.HttpWhat3WordsResolver
+import maya.data.network.HttpClientFactory
+import maya.data.network.HttpClientTimeouts
 import maya.domain.edge.AtomicLocationPayload
 import maya.domain.edge.SpatialEdgeClient
 import maya.domain.image.EncodedSpatialImage
@@ -319,11 +320,16 @@ class HttpSpatialEdgeClient(
                     .build()
             }
 
-        private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(CLIENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(CLIENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .writeTimeout(CLIENT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .build()
+        private fun defaultOkHttpClient(
+            baseClient: OkHttpClient = HttpClientFactory.sharedBaseClient
+        ): OkHttpClient = HttpClientFactory.derive(
+            timeouts = HttpClientTimeouts(
+                connectSeconds = CLIENT_TIMEOUT_SECONDS,
+                readSeconds = CLIENT_TIMEOUT_SECONDS,
+                writeSeconds = CLIENT_TIMEOUT_SECONDS
+            ),
+            baseClient = baseClient
+        )
     }
 }
 

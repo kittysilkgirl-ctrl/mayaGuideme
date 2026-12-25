@@ -12,14 +12,21 @@ data class DeleteNoteOutcome(
 )
 
 /**
+ * Domain interactor contract for [DeleteNoteUseCase], enabling Kotlin `by` decorators.
+ */
+fun interface DeleteNoteInteractor {
+    suspend fun execute(noteId: String): DeleteNoteOutcome
+}
+
+/**
  * Removes a [maya.domain.notes.NoteEntry] and cascade-deletes every referenced `.enc` blob in
  * `filesDir/encrypted_media/` (`NOTE-03`).
  */
 class DeleteNoteUseCase(
     private val notesRepository: NotesRepository,
     private val mediaRepository: MediaRepository
-) {
-    suspend fun execute(noteId: String): DeleteNoteOutcome {
+) : DeleteNoteInteractor {
+    override suspend fun execute(noteId: String): DeleteNoteOutcome {
         val existing = notesRepository.getNoteById(noteId)
         val mediaIds = existing?.mediaAttachments.orEmpty().map { it.mediaId }
         val noteDeleted = notesRepository.deleteNote(noteId)

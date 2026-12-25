@@ -27,12 +27,32 @@ internal object OverpassEmergencyServicesParser {
 
     private const val DEFAULT_POLICE_NAME = "Police Station"
     private const val DEFAULT_AE_NAME = "Hospital / A&E"
+    private val RETRYABLE_REMARK_TOKENS = listOf(
+        "runtime error",
+        "timed out",
+        "timeout",
+        "out of memory",
+        "maxsize",
+        "too busy",
+        "rate limit",
+        "quota"
+    )
+
+    fun extractRemark(rawJson: String): String? {
+        val root = try {
+            MinimalJson.parse(rawJson) as? JsonVal.Obj
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return root?.get("remark").asString()?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     fun parseStrict(
         rawJson: String,
         originLat: Double,
         originLon: Double,
-        searchRadiusMeters: Int
+        searchRadiusMeters: Int,
+        endpoint: String = "overpass"
     ): EmergencyFetchOutcome {
         val root = try {
             MinimalJson.parse(rawJson) as? JsonVal.Obj
@@ -42,12 +62,19 @@ internal object OverpassEmergencyServicesParser {
             )
         }
         val elements = root?.get("elements").asArr()
-        return if (elements == null) {
-            EmergencyFetchOutcome.Failure(
+        val remark = root?.get("remark").asString()?.trim()?.takeIf { it.isNotEmpty() }
+        val isRetryableRemark = remark != null && RETRYABLE_REMARK_TOKENS.any { token ->
+            remark.lowercase().contains(token)
+        }
+        return when {
+            elements == null -> EmergencyFetchOutcome.Failure(
                 EmergencyLookupFailure.ParseFailure("Missing Overpass 'elements' array")
             )
-        } else {
-            EmergencyFetchOutcome.Success(
+            remark != null && (elements.isEmpty() || isRetryableRemark) ->
+                EmergencyFetchOutcome.Failure(
+                    EmergencyLookupFailure.OverpassRemarkError(remark = remark, endpoint = endpoint)
+                )
+            else -> EmergencyFetchOutcome.Success(
                 parseElements(elements, originLat, originLon, searchRadiusMeters)
             )
         }

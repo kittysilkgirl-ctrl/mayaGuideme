@@ -7,15 +7,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
+import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalPolice
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +36,7 @@ import androidx.compose.ui.window.Dialog
 import maya.domain.emergency.EmergencyDistanceFormatter
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.emergency.EmergencyServiceType
+import maya.domain.emergency.EmergencyTravelMode
 import maya.domain.emergency.PoiFieldState
 import maya.domain.model.TelemetryValidators
 import maya.domain.usecase.ResolveEmergencyPoiDetailsUseCase
@@ -51,8 +55,19 @@ object EmergencyServicesDialogTags {
     const val LOOKUP_PROGRESS = "emergency_lookup_progress"
     const val CALL_BUTTON = "emergency_call_button"
     const val ROUTE_BUTTON = "emergency_route_button"
+    const val MODE_WALK_CHIP = "emergency_mode_walk"
+    const val MODE_TRANSIT_CHIP = "emergency_mode_transit"
     const val DIALER_NOTICE = "emergency_dialer_notice"
 }
+
+/**
+ * Travel mode toggle callbacks bundled for [EmergencyServicesDialog] to keep arity compact.
+ */
+data class EmergencyRouteModeOptions(
+    val selectedTravelMode: EmergencyTravelMode = EmergencyTravelMode.PEDESTRIAN,
+    val onSelectTravelMode: (EmergencyTravelMode) -> Unit = {},
+    val onDialerUnavailable: (String) -> Unit = {}
+)
 
 /**
  * Focused detail popup shown when the user taps a Police Station or A&E pin on the map
@@ -69,7 +84,7 @@ fun EmergencyServicesDialog(
     onDismiss: () -> Unit,
     detailState: EmergencyPoiDetailUiState? = selectedPlace?.let(EmergencyPoiDetailUiState::initialFor),
     onShowRoute: (EmergencyServicePlace) -> Unit = {},
-    onDialerUnavailable: (String) -> Unit = {}
+    routeModeOptions: EmergencyRouteModeOptions = EmergencyRouteModeOptions()
 ) {
     val activeDetail = detailState ?: selectedPlace?.let(EmergencyPoiDetailUiState::initialFor) ?: return
     val place = activeDetail.poi
@@ -95,13 +110,14 @@ fun EmergencyServicesDialog(
                 }
                 PlaceDetailBody(
                     detail = activeDetail,
+                    routeModeOptions = routeModeOptions,
                     onShowRoute = { onShowRoute(place) },
                     onDialUri = { dialUri, displayNumber ->
                         launchEmergencyDialer(
                             context = context,
                             dialUri = dialUri,
                             displayNumber = displayNumber,
-                            onDialerUnavailable = onDialerUnavailable
+                            onDialerUnavailable = routeModeOptions.onDialerUnavailable
                         )
                     }
                 )
@@ -188,6 +204,7 @@ private fun PlaceDetailHeader(
 @Composable
 private fun PlaceDetailBody(
     detail: EmergencyPoiDetailUiState,
+    routeModeOptions: EmergencyRouteModeOptions,
     onShowRoute: () -> Unit,
     onDialUri: (String, String) -> Unit
 ) {
@@ -223,6 +240,7 @@ private fun PlaceDetailBody(
         )
         PlaceDetailActions(
             detail = detail,
+            routeModeOptions = routeModeOptions,
             onShowRoute = onShowRoute,
             onDialUri = onDialUri
         )
@@ -230,11 +248,44 @@ private fun PlaceDetailBody(
 }
 
 @Composable
+private fun TravelModeToggleRow(routeModeOptions: EmergencyRouteModeOptions) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = routeModeOptions.selectedTravelMode == EmergencyTravelMode.PEDESTRIAN,
+            onClick = { routeModeOptions.onSelectTravelMode(EmergencyTravelMode.PEDESTRIAN) },
+            label = { Text("Walk") },
+            leadingIcon = {
+                Icon(
+                    Icons.AutoMirrored.Filled.DirectionsWalk,
+                    contentDescription = null,
+                    modifier = Modifier.size(SMALL_ICON_SIZE)
+                )
+            },
+            modifier = Modifier.testTag(EmergencyServicesDialogTags.MODE_WALK_CHIP)
+        )
+        FilterChip(
+            selected = routeModeOptions.selectedTravelMode == EmergencyTravelMode.TRANSIT,
+            onClick = { routeModeOptions.onSelectTravelMode(EmergencyTravelMode.TRANSIT) },
+            label = { Text("Bus / Transit") },
+            leadingIcon = {
+                Icon(Icons.Default.DirectionsBus, contentDescription = null, modifier = Modifier.size(SMALL_ICON_SIZE))
+            },
+            modifier = Modifier.testTag(EmergencyServicesDialogTags.MODE_TRANSIT_CHIP)
+        )
+    }
+}
+
+@Composable
 private fun PlaceDetailActions(
     detail: EmergencyPoiDetailUiState,
+    routeModeOptions: EmergencyRouteModeOptions,
     onShowRoute: () -> Unit,
     onDialUri: (String, String) -> Unit
 ) {
+    TravelModeToggleRow(routeModeOptions = routeModeOptions)
     Button(
         onClick = onShowRoute,
         modifier = Modifier

@@ -4,11 +4,6 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 
 /**
- * Spec-aligned domain alias for an emergency service point of interest (Police Station or A&E).
- */
-typealias EmergencyServicePoi = EmergencyServicePlace
-
-/**
  * Provenance of a [NearbyEmergencyServices] snapshot rendered on the map overlay.
  */
 enum class EmergencyPoiDataSourceType {
@@ -25,6 +20,7 @@ sealed interface EmergencyLookupFailure {
     data class NetworkTimeout(val endpoint: String) : EmergencyLookupFailure
     data class HttpRateLimited(val statusCode: Int, val endpoint: String) : EmergencyLookupFailure
     data class HttpServerError(val statusCode: Int, val endpoint: String) : EmergencyLookupFailure
+    data class OverpassRemarkError(val remark: String, val endpoint: String) : EmergencyLookupFailure
     data class NetworkError(val endpoint: String, val reason: String) : EmergencyLookupFailure
     data class ParseFailure(val reason: String) : EmergencyLookupFailure
     data object NoMirrorsConfigured : EmergencyLookupFailure
@@ -103,7 +99,8 @@ interface EmergencyPoiCacheStore {
         latitude: Double,
         longitude: Double,
         nowEpochMs: Long,
-        freshTtlMs: Long
+        freshTtlMs: Long,
+        maxDriftMeters: Double = DEFAULT_DRIFT_INVALIDATION_METERS
     ): CachedEmergencyCell?
 
     suspend fun readStaleWithinRadius(
@@ -120,6 +117,11 @@ interface EmergencyPoiCacheStore {
         services: NearbyEmergencyServices,
         nowEpochMs: Long
     )
+
+    companion object {
+        const val DEFAULT_DRIFT_INVALIDATION_METERS = 1_500.0
+        const val PRECACHE_RADIUS_METERS = 8_000
+    }
 }
 
 /**

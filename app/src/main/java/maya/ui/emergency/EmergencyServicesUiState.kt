@@ -3,6 +3,7 @@ package maya.ui.emergency
 import maya.domain.emergency.EmergencyPoiPhoneSanitizer
 import maya.domain.emergency.EmergencyRoute
 import maya.domain.emergency.EmergencyServicePlace
+import maya.domain.emergency.EmergencyTravelMode
 import maya.domain.emergency.NearbyEmergencyServices
 import maya.domain.emergency.PoiFieldState
 import maya.domain.emergency.deriveLookupProgressText
@@ -68,6 +69,7 @@ data class EmergencyServicesUiState(
     val selectedPlaceDetail: EmergencyPoiDetailUiState? = null,
     val isEnrichingSelectedPlace: Boolean = false,
     val activeRoute: EmergencyRoute? = null,
+    val selectedTravelMode: EmergencyTravelMode = EmergencyTravelMode.PEDESTRIAN,
     val isLoadingRoute: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,

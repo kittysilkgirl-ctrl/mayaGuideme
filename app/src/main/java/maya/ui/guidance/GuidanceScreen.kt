@@ -45,7 +45,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.mayaguideme.service.camera.CameraCaptureService
+import com.mayaguideme.service.camera.CameraCapturePort
 import maya.domain.emergency.EmergencyServicePlace
 import maya.domain.share.ShareChannel
 import maya.domain.spatial.MapSafeAreaOffsetCalculator
@@ -145,7 +145,7 @@ data class GuidanceScreenCallbacks(
 @Composable
 fun GuidanceScreen(
     uiState: GuidanceUiState,
-    cameraCaptureService: CameraCaptureService,
+    cameraCaptureService: CameraCapturePort,
     callbacks: GuidanceScreenCallbacks,
     modifier: Modifier = Modifier,
     emergencyState: EmergencyServicesUiState = EmergencyServicesUiState()
@@ -210,7 +210,7 @@ fun GuidanceScreen(
 @Composable
 private fun GuidanceModalOverlays(
     uiState: GuidanceUiState,
-    cameraCaptureService: CameraCaptureService,
+    cameraCaptureService: CameraCapturePort,
     callbacks: GuidanceScreenCallbacks
 ) {
     if (uiState.isCameraFrameVisible && uiState.hasRequiredPermissions) {

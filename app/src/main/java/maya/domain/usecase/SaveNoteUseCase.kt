@@ -34,14 +34,21 @@ sealed interface SaveNoteResult {
 }
 
 /**
+ * Domain interactor contract for [SaveNoteUseCase], enabling Kotlin `by` decorators.
+ */
+fun interface SaveNoteInteractor {
+    suspend fun execute(request: SaveNoteRequest): SaveNoteResult
+}
+
+/**
  * Validates and persists a [NoteEntry] via [NotesRepository] strictly on-device (`NOTE-01`, `NOTE-04`).
  */
 class SaveNoteUseCase(
     private val notesRepository: NotesRepository,
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() }
-) {
-    suspend fun execute(request: SaveNoteRequest): SaveNoteResult {
+) : SaveNoteInteractor {
+    override suspend fun execute(request: SaveNoteRequest): SaveNoteResult {
         val trimmedText = request.text.trim()
         if (trimmedText.isEmpty() && request.mediaAttachments.isEmpty()) {
             return SaveNoteResult.ValidationError.EmptyNoteAndAttachments
